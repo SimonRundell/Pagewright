@@ -1,9 +1,15 @@
-﻿// Phase 0 spike 1 (DESIGN.md section 9): import every corpus file through the native bridge and
-// report how many parse. This is deliberately just the bridge call plus a JSON shape summary —
-// mapping the command stream to a Publication (section 6.2) is a separate, larger piece of work
-// that only makes sense once this spike shows the bridge is worth building on.
+﻿// Phase 0 spike 1 + a first step toward phase 1's fidelity tool (DESIGN.md section 9).
+// Two passes over the corpus:
+//   1. Raw bridge call: every .pub through mspub_import, reporting call counts. This is what
+//      spike 1 itself asks for and needs nothing beyond the native bridge.
+//   2. Full pipeline: every .pub through PubImporter + PageRenderer, rendering each page to a PNG
+//      and the whole thing to a PDF, so the output can be eyeballed next to TestDocuments/'s
+//      reference PDFs. This is NOT yet the real phase-1 CorpusRunner (no structural-similarity
+//      scoring against the reference PDF, no HTML contact sheet) — just the rendering half of it.
 using System.Text.Json;
 using Pagewright.Import.Pub;
+using Pagewright.Render;
+using SkiaSharp;
 
 var corpusDir = args.Length > 0 ? args[0] : FindDefaultCorpusDirectory();
 if (corpusDir is null || !Directory.Exists(corpusDir))
@@ -21,25 +27,29 @@ if (pubFiles.Count == 0)
 
 Console.WriteLine($"Corpus: {corpusDir}");
 Console.WriteLine($"Found {pubFiles.Count} .pub file(s)\n");
+Console.WriteLine("--- Pass 1: raw bridge call ---\n");
 
-var csvLines = new List<string> { "File,Status,CallCount,JsonBytes,OpCountsSummary,Error" };
-var okCount = 0;
+var csvLines = new List<string> { "File,BridgeStatus,CallCount,JsonBytes,OpCountsSummary,ImportWarnings,RenderedPages,Error" };
+var bridgeOkCount = 0;
+
+var outputDir = Path.Combine(AppContext.BaseDirectory, "corpus-render");
+Directory.CreateDirectory(outputDir);
 
 foreach (var path in pubFiles)
 {
     var name = Path.GetFileName(path);
     var bytes = File.ReadAllBytes(path);
-    var result = MspubBridge.Import(bytes);
+    var bridgeResult = MspubBridge.Import(bytes);
 
-    if (!result.Succeeded)
+    if (!bridgeResult.Succeeded)
     {
-        Console.WriteLine($"[{result.Status,-18}] {name} — {result.Error}");
-        csvLines.Add($"\"{name}\",{result.Status},,,,\"{result.Error?.Replace("\"", "'")}\"");
+        Console.WriteLine($"[{bridgeResult.Status,-18}] {name} — {bridgeResult.Error}");
+        csvLines.Add($"\"{name}\",{bridgeResult.Status},,,,,,\"{bridgeResult.Error?.Replace("\"", "'")}\"");
         continue;
     }
 
-    okCount++;
-    using var doc = JsonDocument.Parse(result.Json!);
+    bridgeOkCount++;
+    using var doc = JsonDocument.Parse(bridgeResult.Json!);
     var calls = doc.RootElement.GetProperty("calls");
     var callCount = calls.GetArrayLength();
 
@@ -51,16 +61,51 @@ foreach (var path in pubFiles)
     }
 
     var topOps = string.Join("; ", opCounts.OrderByDescending(kv => kv.Value).Take(5).Select(kv => $"{kv.Key}={kv.Value}"));
-    Console.WriteLine($"[{result.Status,-18}] {name} — {callCount} calls, {result.Json!.Length:N0} JSON bytes");
+    Console.WriteLine($"[{bridgeResult.Status,-18}] {name} — {callCount} calls, {bridgeResult.Json!.Length:N0} JSON bytes");
     Console.WriteLine($"                      top ops: {topOps}");
-    csvLines.Add($"\"{name}\",{result.Status},{callCount},{result.Json.Length},\"{topOps.Replace("\"", "'")}\",");
+
+    // --- pass 2: full pipeline, for this same file -------------------------------------------
+    var renderedPages = 0;
+    var warningCount = 0;
+    string? pipelineError = null;
+
+    try
+    {
+        var publication = PubImporter.Import(bytes);
+        warningCount = publication.ImportReport?.Warnings.Count ?? 0;
+
+        var stem = Path.GetFileNameWithoutExtension(path);
+        var renderer = new PageRenderer();
+        for (var i = 0; i < publication.Pages.Count; i++)
+        {
+            using var bitmap = BitmapRenderer.RenderPage(publication, publication.Pages[i], dpi: 150);
+            using var image = SKImage.FromBitmap(bitmap);
+            using var pngData = image.Encode(SKEncodedImageFormat.Png, 90);
+            using var stream = File.OpenWrite(Path.Combine(outputDir, $"{stem}-page{i + 1}.png"));
+            pngData.SaveTo(stream);
+            renderedPages++;
+        }
+
+        PdfExporter.Export(publication, Path.Combine(outputDir, $"{stem}.pdf"));
+        Console.WriteLine($"                      rendered {renderedPages} page(s), {warningCount} import warning(s)");
+    }
+    catch (Exception ex)
+    {
+        pipelineError = ex.Message;
+        Console.WriteLine($"                      pipeline FAILED: {ex.Message}");
+    }
+
+    csvLines.Add($"\"{name}\",{bridgeResult.Status},{callCount},{bridgeResult.Json.Length},\"{topOps.Replace("\"", "'")}\",{warningCount},{renderedPages},\"{pipelineError?.Replace("\"", "'")}\"");
 }
 
-Console.WriteLine($"\n{okCount}/{pubFiles.Count} parsed successfully.");
+Console.WriteLine($"\n{bridgeOkCount}/{pubFiles.Count} parsed at the bridge level.");
+Console.WriteLine($"Rendered output (PNGs per page + a PDF per file) written to {outputDir}");
+Console.WriteLine("Compare those against TestDocuments/'s reference PDFs by eye — there's no automated");
+Console.WriteLine("similarity score yet (DESIGN.md section 9's full phase-1 CorpusRunner is bigger than this).");
 
 var csvPath = Path.Combine(AppContext.BaseDirectory, "corpus-report.csv");
 File.WriteAllLines(csvPath, csvLines);
-Console.WriteLine($"Report written to {csvPath}");
+Console.WriteLine($"\nReport written to {csvPath}");
 
 return 0;
 

@@ -2,6 +2,93 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (latest) — Managed mapper (section 6.2): real .pub files now open in the app
+
+You asked for `Pagewright.ico` to be wired in, then to proceed — "proceed" being the mapper I'd
+proposed as the next step after the native-bridge spike. Both are done, and the result is the
+first real end-to-end milestone: **your own `.pub` files now open and render in Pagewright.**
+
+**Icon:** added `<ApplicationIcon>`/`<Resource>` to `Pagewright.App.csproj` and `Icon="Pagewright.ico"`
+to the `<Window>` in `MainWindow.xaml`. Verified live via screenshot — shows in the title bar and taskbar.
+
+**`PubImporter` (new, `src/Pagewright.Import.Pub/PubImporter.cs`)** — the mapper from the native
+bridge's flat JSON call stream to a `Publication`. Before writing it, dumped the raw bridge JSON
+for all 7 corpus files (a throwaway scratch console app, inspected with Node one-liners since
+`jq`/a working `python3` weren't on hand) to see what librevenge/libmspub actually emit for real
+Publisher files, not just what the libraries' docs suggest. Two findings shaped the design:
+
+- **The corpus's entire op vocabulary is only 18 ops** (`startDocument/endDocument`,
+  `startPage/endPage`, `setStyle`, `setDocumentMetaData`, `drawPolygon`, `drawPath`,
+  `startTextObject/endTextObject`, `openParagraph/closeParagraph`, `openSpan/closeSpan`,
+  `insertText`, `insertSpace`, `startLayer/endLayer`) — no `drawGraphicObject`, no tables, no
+  WordArt in this corpus. So the mapper is a straightforward sequential walk, not the bigger
+  state machine section 6.2 implies might be needed.
+- **Images aren't a dedicated call.** A full-bleed picture comes through as
+  `setStyle{draw:fill:"bitmap", draw:fill-image:<base64>, librevenge:mime-type:...}` immediately
+  followed by a `drawPolygon`/`drawPath` whose bounds *are* the image's placement — the "shape"
+  that gets the bitmap fill. The mapper watches for exactly this (`IsBitmapFill`) rather than
+  waiting for a call that, for this format, never comes.
+
+Mapping rules implemented: `setStyle` replaces a wholesale "current style" dictionary (each
+`setStyle` carries full state, not a diff, confirmed from the dumps); `drawPolygon`/`drawPath`
+becomes a `PictureFrame`+`MediaItem` (bitmap fill present), a `LineFrame` (exactly a 2-point
+stroke-only path — how plain rule lines come through), an axis-aligned-rectangle `ShapeFrame`
+(4-point rectangular polygon, common enough to special-case instead of always falling back to a
+custom path), or a general `ShapeFrame`+`PathData` otherwise; `startTextObject`/`endTextObject`
+brackets a `Story`, with `openParagraph`/`openSpan` mapping `fo:text-align` and
+`font-name`/`font-size`/`color` onto `ParagraphStyle`/`CharacterStyle` overrides. Lengths come
+through as unit-suffixed strings (`"8.2677in"`, `"39pt"`) — new `LengthParsing.cs` converts
+`in`/`pt`/`cm`/`twip` to points, falling back to a bare-number parse. Anything not recognised
+(an op, a path action, a fill mode, layers) adds an `ImportWarning` to the `Publication`'s
+`ImportReport` instead of being dropped — per section 6.2's "never fail silently." A hard bridge
+failure (status != OK) throws the new `PubImportException`, kept distinct from the soft-warning
+case of a `Publication` that imported but has gaps.
+
+**Tests** (`PubImporterTests.cs`, 4 new, 11 total passing): every corpus file produces non-empty
+pages; the text-heavy "Utilities Carousel Scenarios.pub" round-trips real sentences ("hard drive")
+into `Story`/`Paragraph`/`Run` text; the image-only "Grumpy Cat for Printing.pub" produces a
+decodable `PictureFrame` with real PNG bytes; garbage bytes throw `PubImportException` rather than
+anything worse.
+
+**`Pagewright.App` wired up with Open .pub / page navigation** — added an "Open .pub..." button,
+previous/next-page buttons and a page indicator to `MainWindow`. Opening a file runs it through
+`PubImporter` and swaps in the result as the window's `Publication`, rendered by the same
+`PageRenderer` as everything else. Import-report warnings (if any) show in a message box.
+**Verified live** (screenshot, same PowerShell/`Graphics.CopyFromScreen` workaround as before,
+driving the Win32 open-file dialog via simulated keystrokes since there's still no computer-use
+tool this session): opened "Utilities Carousel Scenarios.pub" — correctly showed 3 pages, real
+worksheet text ("Your hard drive is almost full: which utility could help?"), and the divider
+line between questions, all rendered from the actual file. Opened "Grumpy Cat for Printing.pub" —
+the embedded photo (with its overlaid numbered facial-landmark lines) rendered correctly as a
+`PictureFrame`.
+
+**`tools/CorpusRunner` extended** with a second pass: after the existing raw-bridge-call report,
+every file that parses now also goes through the *full* pipeline (`PubImporter` → `PageRenderer`
+→ PNG per page + a PDF), written to `corpus-render/` next to the CSV. This is not yet section 9's
+real phase-1 fidelity tool (no structural-similarity score against the reference PDF, no HTML
+contact sheet) — just the rendering half, so output can be eyeballed next to `TestDocuments/`'s
+reference PDFs by hand. Ran it: **all 7 files render through the full pipeline**, 1–20 pages each,
+only 1 `ImportReport` warning across the whole corpus (a page-size-mismatch note on "Roadmap of
+the Internet.pub", whose pages aren't all the same size — expected given the mapper currently
+takes the document's page size from page 1 only, see below).
+
+### Not yet done (updated)
+
+- **Multi-page-size documents** — `Publication` has one page size for the whole document (section
+  5 as built). A `.pub` file whose pages vary in size (seen once in the corpus) keeps page 1's
+  size for every page and logs a warning; revisit if this turns out to matter beyond the one case.
+- **Deployment/packaging for the native DLL** — unchanged from the previous entry, still a
+  dev-only directory-walk hack.
+- **Text layout spike (section 9, spike 2)** — still not started. `PubImporter` now produces real
+  `Story`/`Paragraph`/`Run` text from real files, which makes this the natural next step: there's
+  now genuine imported text to lay out, rather than only placeholder strings.
+- **Section 6.3 fidelity gaps not yet exercised by this corpus** — tables, WordArt, BorderArt,
+  autofit, linked text frames, layers-as-a-real-concept (currently flattened with a one-time
+  warning). None of the 7 corpus files use most of these, so the mapper's handling of them is
+  mostly "falls through to an `ImportReport` warning," untested against a real file. Worth adding
+  corpus files that exercise them if/when available.
+- **Font substitution (section 8)** — still not started.
+
 ## 2026-12-14 (later) — Phase 0 spike 1: native bridge, against real corpus files — 7/7 parse
 
 You added 7 real `.pub`+`.pdf` pairs to `TestDocuments/` (newsletters/worksheets, mixed text and
