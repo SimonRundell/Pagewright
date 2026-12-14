@@ -17,6 +17,8 @@
             <Button x:Name="PrintButton" Content="Print" Margin="6" Padding="8,4" Click="PrintButton_Click" />
             <Button x:Name="UndoButton" Content="Undo" Margin="6" Padding="8,4" Click="UndoButton_Click" IsEnabled="False" />
             <Button x:Name="RedoButton" Content="Redo" Margin="6" Padding="8,4" Click="RedoButton_Click" IsEnabled="False" />
+            <Button x:Name="BringToFrontButton" Content="Bring to front" Margin="6" Padding="8,4" Click="BringToFrontButton_Click" />
+            <Button x:Name="SendToBackButton" Content="Send to back" Margin="6" Padding="8,4" Click="SendToBackButton_Click" />
             <Button x:Name="PrevPageButton" Content="◀" Margin="6,6,0,6" Padding="8,4" Click="PrevPageButton_Click" />
             <TextBlock x:Name="PageIndicatorText" Margin="4,0" VerticalAlignment="Center" Text="page 1 / 1" />
             <Button x:Name="NextPageButton" Content="▶" Margin="0,6,6,6" Padding="8,4" Click="NextPageButton_Click" />

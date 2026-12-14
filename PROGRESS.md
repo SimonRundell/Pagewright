@@ -2,6 +2,61 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Round out selection: delete, multi-select, z-order
+
+Picked up the "Not done yet" list from the previous entry. Added the three items you chose to round
+out selection with, rather than moving to a new editor area yet.
+
+**Two small additions to `Pagewright.Core.Commands`**, both covered by new `CommandManagerTests`:
+- `CompositeCommand` — bundles several commands into one undo/redo step (executes in order, undoes in
+  reverse). Needed as soon as multi-select existed: moving or deleting three frames at once has to
+  undo as one Ctrl+Z, not three.
+- `SetFrameZOrderCommand` — changes a frame's `ZOrder`, restoring the old value on undo. `ZOrder`
+  already existed on `Frame` and `PageRenderer` already painted in that order; nothing used it from
+  the UI until now.
+
+**`MainWindow`**: `_selectedFrame` (a single `Frame?`) became `_selectedFrames` (a `List<Frame>`).
+What that enabled:
+- **Multi-select**: Shift-click or Ctrl-click toggles a frame in/out of the selection (without
+  starting a drag on that same click, so adding a frame to the selection doesn't also yank it
+  sideways). Click-dragging on empty canvas draws a marquee rectangle; releasing selects every frame
+  whose bounds intersect it. A negligible drag is still just a plain deselect click.
+- **Move** now applies the same delta to every selected frame, each restored from its own captured
+  drag-start bounds (a `Dictionary<Frame, bounds>`, not a single tuple). **Resize** stays
+  single-frame-only by construction (the handle hit-test is skipped unless exactly one frame is
+  selected) — scaling multiple frames together is a separate, harder feature, left for later rather
+  than half-built here. Both now finish through `ExecuteAsOne`, which picks a plain `SetFrameBoundsCommand`
+  for one frame or a `CompositeCommand` for several.
+- **Delete** (Delete/Backspace key) removes the whole selection via `DeleteFrameCommand`
+  (pre-existing, unused until now) per frame, wrapped the same way.
+- **Z-order**: new "Bring to front"/"Send to back" toolbar buttons. Reorders just the selected
+  frame(s) relative to everything else on the page — preserving their relative order among
+  themselves, and not renumbering any frame outside the selection — rather than a full re-sort of the
+  whole page's `ZOrder` values.
+- Selection overlay now loops over every selected frame, drawing handles only when exactly one is
+  selected (so a 3-frame selection shows three plain outlines, not a confusing stack of handles).
+
+**Verification**: rebuilt and reran all 19 tests clean (17 existing + the 2 new command tests). Live-
+verified only the single-click-select path myself (one quick click, no sustained drag), since last
+entry's synthetic-drag test risked colliding with your own concurrent desktop use — same reasoning,
+repeated rather than relearned. **Shift/Ctrl-click, marquee-drag, Delete, and the two new toolbar
+buttons haven't been exercised live by either of us yet** — worth a check next time you're in the app,
+the same way you confirmed move and resize for the previous entry.
+
+### Not done yet
+
+- Rotate, group, align and distribute — the remaining DESIGN.md phase 2 bullets not covered by
+  selection work at all.
+- Multi-frame resize (uniform scaling of a multi-selection) — deliberately out of scope for this
+  entry's resize-handle work, as noted above.
+
+### Next steps
+
+1. Pick the next phase 2 area: rulers/guides, in-place text editing, picture insert/crop/fit/replace,
+   master pages, or page add/delete/reorder.
+2. Lower priority, unchanged: hyphenation/mid-word breaking, tabs beyond a fixed 36pt stop,
+   bullets/numbering, drop caps, the font-substitution `.config.json` user-editable table.
+
 ## 2026-12-14 (continued) — Phase 2 starts: select, move, resize, undo/redo
 
 Asked where phase 2 (core editor, DESIGN.md section 9) should start, given it's a large bullet list and

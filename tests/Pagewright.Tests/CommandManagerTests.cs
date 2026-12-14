@@ -37,4 +37,39 @@ public class CommandManagerTests
         manager.Execute(new AddFrameCommand(page, new ShapeFrame()));
         Assert.False(manager.CanRedo);
     }
+
+    [Fact]
+    public void CompositeCommand_UndoesAllStepsInReverseOrder()
+    {
+        var page = new Page();
+        var frameA = new ShapeFrame();
+        var frameB = new ShapeFrame();
+        var manager = new CommandManager();
+
+        var composite = new CompositeCommand(
+            [new AddFrameCommand(page, frameA), new AddFrameCommand(page, frameB)],
+            "Add two frames");
+
+        manager.Execute(composite);
+        Assert.Equal([frameA, frameB], page.Frames);
+
+        manager.Undo();
+        Assert.Empty(page.Frames);
+
+        manager.Redo();
+        Assert.Equal([frameA, frameB], page.Frames);
+    }
+
+    [Fact]
+    public void SetFrameZOrderCommand_UndoRestoresPreviousZOrder()
+    {
+        var frame = new ShapeFrame { ZOrder = 3 };
+        var manager = new CommandManager();
+
+        manager.Execute(new SetFrameZOrderCommand(frame, 10));
+        Assert.Equal(10, frame.ZOrder);
+
+        manager.Undo();
+        Assert.Equal(3, frame.ZOrder);
+    }
 }

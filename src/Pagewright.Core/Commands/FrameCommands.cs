@@ -74,3 +74,24 @@ public sealed class DeleteFrameCommand : ICommand
 
     public void Undo() => _page.Frames.Insert(Math.Clamp(_index, 0, _page.Frames.Count), _frame);
 }
+
+/// <summary>Changes a frame's paint order (DESIGN.md section 9 phase 2's "z-order"), restoring the previous value on undo.</summary>
+public sealed class SetFrameZOrderCommand : ICommand
+{
+    private readonly Frame _frame;
+    private readonly int _oldZOrder;
+    private readonly int _newZOrder;
+
+    public string Description => "Change frame order";
+
+    public SetFrameZOrderCommand(Frame frame, int newZOrder)
+    {
+        _frame = frame;
+        _oldZOrder = frame.ZOrder;
+        _newZOrder = newZOrder;
+    }
+
+    public void Execute() => _frame.ZOrder = _newZOrder;
+
+    public void Undo() => _frame.ZOrder = _oldZOrder;
+}
