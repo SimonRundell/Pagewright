@@ -2,6 +2,54 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Page management
+
+Next phase 2 area, your pick over text editing/picture frames/rulers/master pages. Add/duplicate/
+delete/reorder pages, plus page size presets — all document-wide operations, since `Publication`
+already stores page width/height/orientation once for the whole document rather than per page
+(Publisher's own model, and ours).
+
+New Core commands (`Commands/PageCommands.cs`): `InsertPageCommand`, `RemovePageCommand`,
+`MovePageCommand`, `SetPageSizeCommand` — plain, undoable, no new pattern needed. New
+`Editing/PageCloner.cs` for "Duplicate page": clones a page's frames via the same JSON round-trip
+`PgwDocument` already uses for `.pgw` save/load (frame polymorphism already works through it, so this
+reuses that rather than hand-writing a clone for every frame subtype), then gives any text frame on
+the clone its own cloned `Story` — so editing the duplicate's text never touches the original's.
+
+New toolbar row: Add page / Duplicate page / Delete page (refuses on the last remaining page, via a
+status message rather than silently doing nothing) / Move page ◀▶ / a page-size combo. The combo
+shows "Custom" when the document's current size doesn't match any preset — expected for most
+imported `.pub` files, not a bug. Any command that changes the page list itself also rebuilds the
+thumbnail strip, since (unlike an in-page edit) the page count/order is exactly what that strip shows.
+
+**Default size and preset order, on your steer:** `Publication`'s own default changed from US Letter
+to A4 Portrait, and the preset list now puts the A4/A3/A5 ISO sizes first, Letter/Legal/Tabloid after.
+
+### Verification
+
+Build clean, 39/39 tests (6 new: insert/remove/move/size commands' undo/redo, and `PageCloner` giving
+a duplicate its own independent story and its own page id). **You confirmed live in VS2026: works.**
+
+My own attempt to check this live first ran into a real lesson, not a Pagewright bug: I launched my
+own copy of `Pagewright.App.exe` to click through Add/Duplicate/Delete, while — it turned out — you
+had your own instance running under VS2026 at the same time. Two copies of the same exe running
+together is exactly the kind of concurrent-desktop collision this log has flagged before (the
+mid-drag File Explorer incident, early in phase 2) — clicks landed with confusing delay, and
+eventually my copy's locked build output blocked a subsequent `dotnet build` until I closed it. No
+code defect found once untangled. Lesson for next time: don't launch a build-output-sharing copy of
+the app for UI testing without first checking none of mine or yours is already running.
+
+### Next steps
+
+1. Pick the next phase 2 area: picture frame editing, rulers/guides, master pages, or round out text
+   editing (Up/Down, Home/End, range selection, character formatting UI).
+2. Not done this round: dragging thumbnails to reorder (buttons only, for now); a page right-click
+   context menu as an alternative to the toolbar buttons; per-spread page size (Publisher allows a
+   spread's two pages to each have asymmetric margins, but overall page size is still document-wide
+   here, matching Publisher's own model).
+3. Lower priority, unchanged: hyphenation/mid-word breaking, tabs beyond a fixed 36pt stop,
+   bullets/numbering, drop caps, the font-substitution `.config.json` user-editable table.
+
 ## 2026-12-14 (continued) — Fix: overflowing text silently disappeared while editing
 
 You tried the previous entry's text editing live: it worked, but typing past a frame's bottom edge

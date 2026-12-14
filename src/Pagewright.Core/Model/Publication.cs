@@ -18,8 +18,8 @@ public sealed class DocumentMetadata
 /// </summary>
 public sealed class Publication
 {
-    public double PageWidthPt { get; set; } = 612;   // US Letter default; callers apply a page-size preset.
-    public double PageHeightPt { get; set; } = 792;
+    public double PageWidthPt { get; set; } = 595;   // A4 Portrait default; callers apply a page-size preset.
+    public double PageHeightPt { get; set; } = 842;
     public Orientation Orientation { get; set; } = Orientation.Portrait;
 
     public List<Page> Pages { get; } = new();

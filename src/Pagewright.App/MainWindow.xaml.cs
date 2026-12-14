@@ -18,6 +18,7 @@ using CommandManager = Pagewright.Core.Commands.CommandManager;
 using ICommand = Pagewright.Core.Commands.ICommand;
 using Frame = Pagewright.Core.Model.Frame;
 using Page = Pagewright.Core.Model.Page;
+using Orientation = Pagewright.Core.Model.Orientation;
 
 namespace Pagewright.App;
 
@@ -82,6 +83,7 @@ public partial class MainWindow : Window
         CompositionTarget.Rendering += (_, _) => SkCanvas.InvalidateVisual();
         RebuildThumbnails();
         RebuildReportPanels();
+        RefreshPageSizeCombo();
     }
 
     private Page CurrentPage => _publication.Pages[_pageIndex];
@@ -163,6 +165,7 @@ public partial class MainWindow : Window
         UpdatePageIndicator();
         RebuildThumbnails();
         RebuildReportPanels();
+        RefreshPageSizeCombo();
 
         var issueCount = (_publication.ImportReport?.Warnings.Count ?? 0) + substitutions.Count;
         StatusText.Text = issueCount > 0
@@ -196,6 +199,7 @@ public partial class MainWindow : Window
         UpdatePageIndicator();
         RebuildThumbnails();
         RebuildReportPanels();
+        RefreshPageSizeCombo();
         StatusText.Text = $"Opened {Path.GetFileName(dialog.FileName)}";
     }
 
@@ -236,6 +240,129 @@ public partial class MainWindow : Window
     }
 
     private void UpdatePageIndicator() => PageIndicatorText.Text = $"page {_pageIndex + 1} / {_publication.Pages.Count}";
+
+    // --- page management (DESIGN.md section 9 phase 2) ---------------------------------------------
+
+    private void AddPageButton_Click(object sender, RoutedEventArgs e)
+    {
+        CommitTextEdit();
+        var page = new Page();
+        var insertAt = _pageIndex + 1;
+        _commandManager.Execute(new InsertPageCommand(_publication, insertAt, page));
+        GoToPageAfterStructureChange(insertAt);
+    }
+
+    private void DuplicatePageButton_Click(object sender, RoutedEventArgs e)
+    {
+        CommitTextEdit();
+        var clone = PageCloner.Clone(CurrentPage, _publication);
+        var insertAt = _pageIndex + 1;
+        _commandManager.Execute(new InsertPageCommand(_publication, insertAt, clone, "Duplicate page"));
+        GoToPageAfterStructureChange(insertAt);
+    }
+
+    private void DeletePageButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_publication.Pages.Count <= 1)
+        {
+            StatusText.Text = "Can't delete the only page.";
+            return;
+        }
+
+        CommitTextEdit();
+        _commandManager.Execute(new RemovePageCommand(_publication, CurrentPage));
+        GoToPageAfterStructureChange(Math.Min(_pageIndex, _publication.Pages.Count - 1));
+    }
+
+    private void MovePageUpButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pageIndex == 0)
+        {
+            return;
+        }
+
+        CommitTextEdit();
+        _commandManager.Execute(new MovePageCommand(_publication, _pageIndex, _pageIndex - 1));
+        GoToPageAfterStructureChange(_pageIndex - 1);
+    }
+
+    private void MovePageDownButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_pageIndex >= _publication.Pages.Count - 1)
+        {
+            return;
+        }
+
+        CommitTextEdit();
+        _commandManager.Execute(new MovePageCommand(_publication, _pageIndex, _pageIndex + 1));
+        GoToPageAfterStructureChange(_pageIndex + 1);
+    }
+
+    /// <summary>Common follow-up for any command that changes the page list itself (add/duplicate/delete/move) — the thumbnail strip has to be rebuilt (unlike an in-page edit, it's the page count/order on display), and the current selection no longer means anything once the page list has shifted under it.</summary>
+    private void GoToPageAfterStructureChange(int newPageIndex)
+    {
+        _pageIndex = newPageIndex;
+        _selectedFrames.Clear();
+        UpdatePageIndicator();
+        RebuildThumbnails();
+    }
+
+    // ISO sizes first: the default page size here is A4, not Publisher's own US Letter default.
+    private static readonly (string Label, double WidthPt, double HeightPt, Orientation Orientation)[] PageSizePresets =
+    [
+        ("A4 (Portrait)", 595, 842, Orientation.Portrait),
+        ("A4 (Landscape)", 842, 595, Orientation.Landscape),
+        ("A3 (Portrait)", 842, 1191, Orientation.Portrait),
+        ("A3 (Landscape)", 1191, 842, Orientation.Landscape),
+        ("A5 (Portrait)", 420, 595, Orientation.Portrait),
+        ("A5 (Landscape)", 595, 420, Orientation.Landscape),
+        ("US Letter (Portrait)", 612, 792, Orientation.Portrait),
+        ("US Letter (Landscape)", 792, 612, Orientation.Landscape),
+        ("Legal (Portrait)", 612, 1008, Orientation.Portrait),
+        ("Legal (Landscape)", 1008, 612, Orientation.Landscape),
+        ("Tabloid (Portrait)", 792, 1224, Orientation.Portrait),
+        ("Tabloid (Landscape)", 1224, 792, Orientation.Landscape),
+    ];
+
+    private bool _suppressPageSizeComboEvent;
+
+    /// <summary>Reflects the publication's current page size in the combo without re-triggering <see cref="PageSizeCombo_SelectionChanged"/> — called whenever a file is opened/replaced. Shows "Custom" (and nothing selected) for a size that doesn't match a preset, which is normal for an imported .pub.</summary>
+    private void RefreshPageSizeCombo()
+    {
+        _suppressPageSizeComboEvent = true;
+        try
+        {
+            PageSizeCombo.ItemsSource = PageSizePresets.Select(p => p.Label).Append("Custom").ToList();
+            var matchIndex = Array.FindIndex(PageSizePresets, p =>
+                Math.Abs(p.WidthPt - _publication.PageWidthPt) < 0.5 &&
+                Math.Abs(p.HeightPt - _publication.PageHeightPt) < 0.5 &&
+                p.Orientation == _publication.Orientation);
+            PageSizeCombo.SelectedIndex = matchIndex >= 0 ? matchIndex : PageSizePresets.Length;
+        }
+        finally
+        {
+            _suppressPageSizeComboEvent = false;
+        }
+    }
+
+    private void PageSizeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressPageSizeComboEvent || PageSizeCombo.SelectedIndex < 0 || PageSizeCombo.SelectedIndex >= PageSizePresets.Length)
+        {
+            return;
+        }
+
+        var preset = PageSizePresets[PageSizeCombo.SelectedIndex];
+        if (Math.Abs(preset.WidthPt - _publication.PageWidthPt) < 0.5 &&
+            Math.Abs(preset.HeightPt - _publication.PageHeightPt) < 0.5 &&
+            preset.Orientation == _publication.Orientation)
+        {
+            return;
+        }
+
+        _commandManager.Execute(new SetPageSizeCommand(_publication, preset.WidthPt, preset.HeightPt, preset.Orientation));
+        RebuildThumbnails();
+    }
 
     /// <summary>
     /// Builds one static thumbnail bitmap per page (DESIGN.md section 9's "thumbnail strip"). Static,

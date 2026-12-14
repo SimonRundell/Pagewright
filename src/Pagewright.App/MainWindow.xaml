@@ -26,6 +26,16 @@
             <TextBlock x:Name="StatusText" Margin="12,0" VerticalAlignment="Center" />
         </StackPanel>
 
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
+            <Button x:Name="AddPageButton" Content="Add page" Margin="6" Padding="8,4" Click="AddPageButton_Click" />
+            <Button x:Name="DuplicatePageButton" Content="Duplicate page" Margin="6" Padding="8,4" Click="DuplicatePageButton_Click" />
+            <Button x:Name="DeletePageButton" Content="Delete page" Margin="6" Padding="8,4" Click="DeletePageButton_Click" />
+            <Button x:Name="MovePageUpButton" Content="Move page ◀" Margin="6" Padding="8,4" Click="MovePageUpButton_Click" />
+            <Button x:Name="MovePageDownButton" Content="Move page ▶" Margin="6" Padding="8,4" Click="MovePageDownButton_Click" />
+            <TextBlock Text="Page size:" Margin="12,0,4,0" VerticalAlignment="Center" />
+            <ComboBox x:Name="PageSizeCombo" Width="160" Margin="0,6" VerticalContentAlignment="Center" SelectionChanged="PageSizeCombo_SelectionChanged" />
+        </StackPanel>
+
         <Border DockPanel.Dock="Left" Width="150" Background="#FFF5F5F5" BorderBrush="#FFCCCCCC" BorderThickness="0,0,1,0">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="ThumbnailPanel" Margin="6" />
