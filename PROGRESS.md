@@ -37,11 +37,15 @@ What that enabled:
   selected (so a 3-frame selection shows three plain outlines, not a confusing stack of handles).
 
 **Verification**: rebuilt and reran all 19 tests clean (17 existing + the 2 new command tests). Live-
-verified only the single-click-select path myself (one quick click, no sustained drag), since last
-entry's synthetic-drag test risked colliding with your own concurrent desktop use — same reasoning,
-repeated rather than relearned. **Shift/Ctrl-click, marquee-drag, Delete, and the two new toolbar
-buttons haven't been exercised live by either of us yet** — worth a check next time you're in the app,
-the same way you confirmed move and resize for the previous entry.
+verified single-click-select myself (one quick click, no sustained drag), since last entry's
+synthetic-drag test risked colliding with your own concurrent desktop use — same reasoning, repeated
+rather than relearned. **You then confirmed directly: shift/ctrl-click and marquee multi-select work
+as expected.** Bring to front/Send to back were initially hard to tell apart visually on the cluttered
+sample page — I started a targeted check (select one of two clearly overlapping shapes, send it to
+back, compare the overlap seam before/after) to settle it either way, but you confirmed it works
+before that finished, so I stopped there rather than duplicate the check. Delete wasn't specifically
+mentioned — worth a quick look next time, though it's a thin wrapper around the pre-existing, already
+rely-on-tested `DeleteFrameCommand`.
 
 ### Not done yet
 
