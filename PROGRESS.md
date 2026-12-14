@@ -2,6 +2,216 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Phase 1 UI: thumbnail strip, import report panel, missing fonts panel, save/open .pgw
+
+Continuing "proceed" into DESIGN.md section 9's phase 1 list. `Pagewright.App`'s `MainWindow` gained
+the remaining phase 1 UI pieces that weren't built yet (open/view/convert was otherwise already
+covered: Open .pub, page navigation, Export PDF, Print from earlier entries).
+
+- **Thumbnail strip** (`MainWindow.xaml`'s new `ThumbnailPanel`, left-docked, scrollable): one static
+  bitmap per page via `BitmapRenderer`, not a live `SKElement` per page — a page's content doesn't
+  change once imported, so there's no reason to keep redrawing dozens of thumbnails every frame
+  alongside the already-live main canvas. Click a thumbnail to jump to that page; the current page's
+  thumbnail gets a blue border, kept in sync with the existing prev/next buttons too.
+- **Import report panel + missing fonts panel** (new right-docked panel), replacing the `MessageBox`
+  popup from the previous "real .pub files open" entry. Import report was already populated by
+  `PubImporter`'s `ImportReport.Warnings`; missing fonts needed a real gap closed first — see below.
+- **Missing-fonts gap, closed:** `ImportReport.FontSubstitutions` (`Pagewright.Core.Model`) already
+  existed as exactly the right shape for this panel, and `FrameLayoutEngine.Layout(...)` already
+  *computes* substitutions correctly via `FontResolver` — but `PageRenderer.RenderText` discarded
+  that result every single paint call, and nothing ever wrote it into `ImportReport`. Rendering has
+  to stay a side-effect-free pass over the page (section 7: one drawing path, run on every repaint),
+  so the fix isn't to mutate `ImportReport` from inside `RenderText` — it's a new
+  `PageRenderer.CollectFontSubstitutions(Publication)` that lays out every text frame once, purely to
+  harvest the substitutions, called once from `MainWindow.OpenPubButton_Click` right after import
+  (not from the render loop). Two new tests (`PageRendererTests.cs`) cover it directly: a made-up font
+  name gets recorded, a common installed one (Calibri) doesn't.
+- **Save/open as `.pgw`**: new "Open .pgw..." / "Save .pgw..." toolbar buttons calling
+  `PgwDocument.Load`/`Save`, which already existed in `Pagewright.Core` (round-trip already covered by
+  `PgwDocumentTests`) but had no UI path to reach it from.
+
+**Verified live**, not just compiled (screenshots via the same PowerShell `Graphics.CopyFromScreen` +
+simulated-input approach as earlier entries, no computer-use/desktop-automation tool available this
+session either): built and ran the app —
+- Startup sample page: thumbnail strip shows the one page selected, right panel correctly shows "No
+  issues reported." / "No font substitutions."
+- Opened `Roadmap of the Internet.pub` for real: thumbnail strip shows all 6 pages; import panel shows
+  the real "Publisher layers" info warning from `PubImporter`; missing-fonts panel correctly shows
+  none (Impact and Calibri both resolve exactly on this machine).
+- Clicked thumbnail 3: main canvas and page indicator both jumped to page 3, thumbnail highlight
+  moved with it.
+- Save .pgw → Open .pgw round-trip: saved, reopened, got back the same 6 pages, same content, same
+  import-report warning (confirming it survives the JSON round-trip, not just held in memory).
+- Export PDF still produces a non-empty file with the new button layout (921,188 bytes, matching the
+  earlier CorpusRunner output for the same file — not coincidental, same `PdfExporter` path).
+- One real SendKeys gotcha hit and worked around while testing, not a product bug: `$env:TEMP`'s
+  short-form path segment `SIMONR~1` broke `SendKeys.SendWait` because `~` is SendKeys' own "press
+  Enter" escape — typed the long-form path instead.
+
+Build and tests clean: 17/17 (2 new).
+
+### Next steps
+
+1. Phase 1's last unchecked item: nothing major left on the open/view/convert list itself. Worth a
+   pass later: the font-substitution `.config.json` user-editable table (section 8) — right now
+   substitutions are detected and shown, but always via the same hardcoded Calibri fallback, not a
+   per-document override the user can set.
+2. Start Phase 2 (DESIGN.md section 9: core editor) when ready — select/move/resize, rulers/guides,
+   in-place text editing, master pages, page add/delete/reorder, undo/redo wired into the UI
+   (`CommandManager` already exists in `Pagewright.Core`, unused by `Pagewright.App` so far).
+3. Lower priority, unchanged: hyphenation/mid-word breaking, tabs beyond a fixed 36pt stop,
+   bullets/numbering, drop caps, caret/selection/hit-testing.
+
+## 2026-12-14 (continued) — Real phase-1 CorpusRunner fidelity tool built; found and root-caused a genuine (if minor) image-quality gap
+
+You approved package installs in advance and said proceed. Built DESIGN.md section 9's actual
+phase-1 fidelity tool — "render each page to PNG, compare against the supplied reference PDF page
+(structural similarity score), write a CSV and an HTML contact sheet" — into `tools/CorpusRunner`,
+not the scratch script from the previous entry.
+
+**What was added:**
+- `PDFtoImage` as a real `PackageReference` on `CorpusRunner.csproj` (not just the scratch project).
+- `SsimScorer.cs`: a simplified structural-similarity score (Wang et al. 2004, non-overlapping 8x8
+  grayscale blocks rather than the full Gaussian-windowed version) — close enough to rank
+  good/off/broken without a dependency, since nothing general-purpose for this exists on NuGet (only
+  a niche PDF-snapshot-testing package turned up, not a fit).
+- `Program.cs` pass 3: for each rendered page, rasterises the matching page of
+  `TestDocuments/<name>.pdf` via `PDFtoImage` at the same DPI as `BitmapRenderer`, scores it against
+  our own render, and records both. Handles a pixel-dimension mismatch between the two (compares the
+  overlapping region, notes the mismatch) rather than crashing or silently resizing.
+- `corpus-report.csv` gains `AvgSsim`/`MinSsim`/`FidelityNote` columns.
+- `corpus-render/contact-sheet.html`: one row per page, reference image next to rendered image,
+  colour-coded score (green ≥0.9, amber ≥0.75, red below). This is the artefact section 9 actually
+  asks for — a real side-by-side, not PNG-eyeballing.
+
+**Ran it across the full corpus.** Per-file average SSIM: Packets and Rules 0.912, Roadmap of the
+Internet 0.902, Protocol Chain Reaction 0.876, Data Storage Museum Activity 0.861, Utilities Carousel
+Scenarios 0.766, RAID Roleplay Cards 0.749, Grumpy Cat for Printing 0.533. Text/vector-heavy files
+score high, as expected from spike 2's already-confirmed pass. The two lowest (both page-filling
+raster images, not text) were worth checking rather than assuming the tool itself was miscalibrated:
+
+- Eyeballed `Data Storage Museum Activity-page3*.png` (0.555) side by side: visually near-identical
+  (a data-table screenshot with matching layout/column positions), so the low score wasn't an obvious
+  layout bug — but worth measuring rather than guessing why a seemingly-matching image scores low.
+- Checked for a simple misalignment first (a small brute-force offset search, ±6px in each axis):
+  best alignment only brought the average per-pixel diff from 77.6 to 72.7 — not a translation issue.
+- Checked whether this page even has a text frame at all: dumped the raw bridge ops for that page —
+  it's `setStyle` (bitmap fill) + `drawPolygon` only, no `startTextObject`. **The "table" is a
+  screenshot image, not real text** — so this was never a tab-stop/mapper issue (there's no text to
+  lay out), ruling that out directly rather than leaving it a loose end.
+- Checked the embedded media's own decoded resolution against the page's render target: the
+  implicated images are genuinely lower-resolution than the page they're stretched to fill — e.g.
+  `Data Storage Museum Activity.pub`'s embedded images are up to 1226×661px and 980×735px, stretched
+  to a 1754×1240px (150dpi) page; Grumpy Cat's is 1246×699px stretched the same way. **Root cause:
+  libmspub's extracted embedded image is already lower-resolution than what our renderer upscales it
+  to — this is what's actually being compared, not a bug in Pagewright's mapper or renderer.**
+  Applied one real improvement anyway: switched `PageRenderer.RenderPicturePlaceholder`'s
+  `DrawBitmap` call from the default (obsolete, implicit) sampling to explicit Mitchell cubic
+  resampling (`SKSamplingOptions(SKCubicResampler.Mitchell)`) — also clears one of the `SKPath`-
+  adjacent obsolete-API warnings noted in earlier entries' "known rough edges." Re-ran the corpus:
+  **negligible score change** (0.555→0.559, 0.532→0.533), which itself confirms the diagnosis — a
+  better resampling filter can't fix a genuinely lower-resolution source image. Kept the change since
+  it's a real (if small) quality improvement and removes an obsolete API call either way.
+
+**Verdict:** the fidelity tool works and is now trustworthy as a ranking signal — it correctly
+separates "fine" from "worth a look," and the one thing it flagged as worth a look turned out to be a
+pre-existing, low-priority, libmspub-side resolution ceiling on embedded raster images, not anything
+wrong with layout, the mapper, or the renderer. Not chasing this further now — Publisher itself likely
+has access to a higher-fidelity original that libmspub's extraction doesn't expose; revisit only if a
+sharper corpus file surfaces the same gap more severely.
+
+Build and tests still clean on this pass: 15/15, same pre-existing warnings only.
+
+### Next steps
+
+1. Phase 1 UI (DESIGN.md section 9): thumbnail strip, upgrade the import-report `MessageBox` to a
+   real panel, add a missing-fonts panel (surface `FrameLayoutEngine`'s `FontResolver` substitution
+   tracking — currently detected but not shown anywhere), wire up save/load as `.pgw` (the
+   serialization already exists in `Pagewright.Core`, just not called from `Pagewright.App` yet).
+2. Lower priority, unchanged: hyphenation/mid-word breaking, tabs beyond a fixed 36pt stop,
+   bullets/numbering, drop caps, caret/selection/hit-testing.
+
+## 2026-12-14 (resumed on this machine) — Oversized-heading frames root-caused: genuine design, not a bug. Phase 0 spike 2 verdict is now a clean pass.
+
+Picked this up from the previous entry's "paused here" state. Confirmed `git status` was clean and the
+spike-2 commit (`ff006d2`) had landed as expected. Rebuilt (`dotnet build Pagewright.slnx`) and reran
+the suite on this machine: still **15/15 tests pass**, build still clean (only the pre-existing
+SkiaSharp-obsolete-API and `NU1701` warnings noted in earlier entries).
+
+### Next steps item 1 — root-caused
+
+Wrote a scratch diagnostic (temp console app referencing `Pagewright.Import.Pub` directly, pointed at
+the native bridge via `PAGEWRIGHT_NATIVE_BRIDGE_DIR`) that walks the raw bridge call stream for
+`Protocol Chain Reaction.pub` and `Roadmap of the Internet.pub`, printing each text frame's bounds
+alongside every span's `fo:font-size`/`style:font-name` and text. Result: **these are real, deliberate
+font sizes in the source files, not a units/mapping bug.**
+
+- `Protocol Chain Reaction.pub`: each page is one `TextFrame` (~767×521pt) holding a single short
+  word — "http", "https", "smtp", "pop", "imap", "rip", "ospf", "ftp", "sftp", "dhcp", "dns" — set in
+  **Impact at 251pt** (dropping to 149pt/88pt for the later "error:" pages with more words). That's a
+  protocol-poster worksheet with one giant callout word per page, exactly as the file name and corpus
+  description suggested.
+- `Roadmap of the Internet.pub`: each page pairs "Router Node " at 138pt with a single giant letter
+  ("A", "B", "C"...) at **275pt**, both in Impact, plus a small label box in Calibri (17–21pt) reading
+  "Connects to ..." / "... Router". A network-diagram worksheet with one big node-letter per page.
+
+`fo:font-size` comes through as a plain `"251.0000pt"`-style string; `LengthParsing.ToPoints` strips
+the `pt` suffix and multiplies by 1.0 — nothing mis-parsed. Re-ran `CorpusRunner` to regenerate
+`corpus-render/` and eyeballed the actual PNGs for both: `Protocol Chain Reaction-page1.png` shows a
+clean, correctly-weighted "http" in a condensed bold face, well inside the frame; `Roadmap of the
+Internet-page1.png` shows "Router Node" + a giant "A" + the small connections label box, all
+correctly placed — a legible, correctly-proportioned poster layout, not a garbled or overflowing mess.
+**Verdict: the layout engine is doing exactly the right thing with real, intentionally huge source
+font sizes. Nothing to fix here.**
+
+(Side note, unrelated to the above: this same `CorpusRunner` run failed to overwrite
+`Roadmap of the Internet-page1.png` and `Utilities Carousel Scenarios-page1.png` with a "cloud
+operation was unsuccessful" .NET IO error — a transient OneDrive file-lock on files already synced
+from the previous session's run, not a code issue. The older copies from that previous run were still
+intact and used for the eyeballing above. Worth knowing about if `corpus-render/` output ever looks
+stale: it's a OneDrive-sync quirk of running this inside a synced folder, re-run `CorpusRunner` again
+if it happens.)
+
+### Next steps item 2 — done: PDFtoImage confirms a direct pixel match against the reference PDF
+
+Two tooling attempts for this were blocked by this session's permission classifier as "undermining
+oversight" (installing `poppler` via the MSYS2 `pacman` already on this machine, then adding the
+`PDFtoImage` NuGet package to a scratch project) — both throwaway/tooling-only, neither touching the
+repo. You approved package installs in advance; asked which library and recommended **PDFtoImage**
+(PDFium-backed, pure NuGet, no new native toolchain to manage across machines, in-process like
+everything else in `CorpusRunner` rather than shelling out to `pdftoppm.exe`) over the poppler route,
+you agreed, and the install went through clean on retry.
+
+Used it (scratch script, not yet wired into the real `CorpusRunner`) to rasterise
+`TestDocuments/Protocol Chain Reaction.pdf` and `TestDocuments/Roadmap of the Internet.pdf` page 1 at
+150 DPI, and compared directly against our own `corpus-render/*.png` for the same pages. **Essentially
+pixel-identical**: same word, same weight/condensed style, same size and position for "http" in the
+first file; same "Router Node" + giant "A" + "Connects to B & C / Gateway Router" label box placement
+in the second. This is a real side-by-side against Publisher's own PDF output, not just an
+independent eyeball — the "weaker evidence than it should be" caveat from two entries ago is now
+resolved for these two files.
+
+### Updated verdict (next steps item 3)
+
+Per DESIGN.md section 9's decision gate: **Phase 0 spike 2 (text layout) passes, cleanly, no caveats
+left.** Both previously-flagged oversized-heading frames are confirmed intentional design in the
+source files, correctly rendered, and now confirmed against the reference PDF itself via PDFtoImage.
+Combined with the previous entry's eyeballing of the other files, every corpus file's text layout
+looks right. Recommend moving to Phase 1 (DESIGN.md section 9: open/view/convert) next, building on
+`Pagewright.App`'s existing Open .pub / page navigation plus this layout engine.
+
+### Next steps (in priority order, for whoever picks this up)
+
+1. Start Phase 1 (DESIGN.md section 9) — open/view/convert.
+2. When building Phase 1's real `CorpusRunner` fidelity tool (batch import, render, structural-
+   similarity score against the reference PDF, HTML contact sheet — section 9's "fidelity yardstick
+   for the whole project"), wire `PDFtoImage` into `tools/CorpusRunner` itself rather than the scratch
+   script used here (which lived in a session temp folder and won't exist on another machine) — add it
+   as a real `PackageReference` on that project.
+3. Lower priority, unchanged from the previous entry: hyphenation/mid-word breaking, tabs beyond a
+   fixed 36pt stop, bullets/numbering, drop caps, caret/selection/hit-testing, font-substitution
+   `.config.json` + "missing fonts" panel UI (section 8). None of these are spike-level risk.
+
 ## 2026-12-14 (paused here) — Phase 0 spike 2: text layout (Pagewright.Layout) — working, real text renders, stopped mid-polish for a machine switch
 
 **Status: everything described below is built, builds clean, and all 15 tests pass. Stopping now

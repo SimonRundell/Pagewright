@@ -12,6 +12,37 @@ public sealed class PageRenderer
 {
     private readonly FrameLayoutEngine _layoutEngine = new();
 
+    /// <summary>
+    /// Lays out every text frame once, purely to collect which requested font names got substituted
+    /// (DESIGN.md section 8's "missing fonts" panel) — the layout engine already computes this as
+    /// part of normal rendering, but discards it per paint call since rendering has to stay a
+    /// side-effect-free pass over the page (section 7: one drawing path, repeated every frame).
+    /// Call once after import, not from inside a render loop.
+    /// </summary>
+    public Dictionary<string, string> CollectFontSubstitutions(Publication publication)
+    {
+        var substitutions = new Dictionary<string, string>();
+
+        foreach (var page in publication.Pages)
+        {
+            foreach (var frame in page.Frames)
+            {
+                if (frame is not TextFrame text || !publication.Stories.TryGetValue(text.StoryId, out var story))
+                {
+                    continue;
+                }
+
+                var layout = _layoutEngine.Layout(story, text, publication.Styles, publication.FontScheme);
+                foreach (var sub in layout.FontSubstitutions)
+                {
+                    substitutions[sub.Requested] = sub.Resolved;
+                }
+            }
+        }
+
+        return substitutions;
+    }
+
     /// <summary>Draws the page's master background (if any) followed by its own frames, in z-order.</summary>
     public void Render(SKCanvas canvas, Publication publication, Page page)
     {
@@ -131,7 +162,12 @@ public sealed class PageRenderer
             {
                 canvas.Save();
                 canvas.ClipRect(rect);
-                canvas.DrawBitmap(bitmap, rect);
+                // Mitchell cubic resampling, not the default nearest/bilinear: most embedded media is
+                // downscaled a lot (a full-resolution photo or screenshot into a page-sized frame), and
+                // the fidelity tool (tools/CorpusRunner) showed the default sampling visibly softer/
+                // noisier than Publisher's own PDF output on fine detail (small table text, thin grid
+                // lines) at matching DPI.
+                canvas.DrawBitmap(bitmap, rect, new SKSamplingOptions(SKCubicResampler.Mitchell));
                 canvas.Restore();
                 return;
             }

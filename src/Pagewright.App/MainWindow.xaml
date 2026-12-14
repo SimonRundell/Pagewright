@@ -10,6 +10,8 @@
     <DockPanel>
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
             <Button x:Name="OpenPubButton" Content="Open .pub..." Margin="6" Padding="8,4" Click="OpenPubButton_Click" />
+            <Button x:Name="OpenPgwButton" Content="Open .pgw..." Margin="6" Padding="8,4" Click="OpenPgwButton_Click" />
+            <Button x:Name="SavePgwButton" Content="Save .pgw..." Margin="6" Padding="8,4" Click="SavePgwButton_Click" />
             <Button x:Name="ExportPdfButton" Content="Export PDF" Margin="6" Padding="8,4" Click="ExportPdfButton_Click" />
             <Button x:Name="PrintButton" Content="Print" Margin="6" Padding="8,4" Click="PrintButton_Click" />
             <Button x:Name="PrevPageButton" Content="◀" Margin="6,6,0,6" Padding="8,4" Click="PrevPageButton_Click" />
@@ -18,6 +20,25 @@
             <TextBlock x:Name="FpsText" Margin="12,0" VerticalAlignment="Center" Text="fps: -" />
             <TextBlock x:Name="StatusText" Margin="12,0" VerticalAlignment="Center" />
         </StackPanel>
+
+        <Border DockPanel.Dock="Left" Width="150" Background="#FFF5F5F5" BorderBrush="#FFCCCCCC" BorderThickness="0,0,1,0">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="ThumbnailPanel" Margin="6" />
+            </ScrollViewer>
+        </Border>
+
+        <Border DockPanel.Dock="Right" Width="280" Background="#FFF5F5F5" BorderBrush="#FFCCCCCC" BorderThickness="1,0,0,0">
+            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                <StackPanel Margin="10">
+                    <TextBlock Text="Import report" FontWeight="Bold" Margin="0,0,0,6" />
+                    <StackPanel x:Name="ImportWarningsPanel" />
+
+                    <TextBlock Text="Missing fonts" FontWeight="Bold" Margin="0,16,0,6" />
+                    <StackPanel x:Name="FontSubstitutionsPanel" />
+                </StackPanel>
+            </ScrollViewer>
+        </Border>
+
         <Border Background="#FF808080">
             <skia:SKElement x:Name="SkCanvas" PaintSurface="SkCanvas_PaintSurface" />
         </Border>

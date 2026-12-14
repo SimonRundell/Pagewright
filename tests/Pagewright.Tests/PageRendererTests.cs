@@ -75,4 +75,55 @@ public class PageRendererTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public void CollectFontSubstitutions_UnknownFontName_IsRecordedOncePerPublication()
+    {
+        // DESIGN.md section 8's "missing fonts" panel (Pagewright.App): the renderer already detects
+        // substitutions per paint call (FrameLayoutEngineTests covers that), but a panel needs them
+        // collected once for the whole publication, not rediscovered on every repaint.
+        var story = new Story();
+        var paragraph = new Paragraph();
+        paragraph.Runs.Add(new Run
+        {
+            Text = "Some text in a font that does not exist on this machine.",
+            Overrides = new CharacterStyle { Name = "(test)", FontName = "Totally Not A Real Font Name 12345", FontSizePt = 12 },
+        });
+        story.Paragraphs.Add(paragraph);
+
+        var frame = new TextFrame { StoryId = story.Id, X = 0, Y = 0, Width = 400, Height = 200 };
+        var publication = new Publication { PageWidthPt = 612, PageHeightPt = 792 };
+        var page = new Page();
+        page.Frames.Add(frame);
+        publication.Pages.Add(page);
+        publication.Stories[story.Id] = story;
+
+        var substitutions = new PageRenderer().CollectFontSubstitutions(publication);
+
+        Assert.Contains("Totally Not A Real Font Name 12345", substitutions.Keys);
+    }
+
+    [Fact]
+    public void CollectFontSubstitutions_CommonInstalledFont_IsNotRecorded()
+    {
+        var story = new Story();
+        var paragraph = new Paragraph();
+        paragraph.Runs.Add(new Run
+        {
+            Text = "Plain text in a font that should resolve exactly on a Windows machine.",
+            Overrides = new CharacterStyle { Name = "(test)", FontName = "Calibri", FontSizePt = 12 },
+        });
+        story.Paragraphs.Add(paragraph);
+
+        var frame = new TextFrame { StoryId = story.Id, X = 0, Y = 0, Width = 400, Height = 200 };
+        var publication = new Publication { PageWidthPt = 612, PageHeightPt = 792 };
+        var page = new Page();
+        page.Frames.Add(frame);
+        publication.Pages.Add(page);
+        publication.Stories[story.Id] = story;
+
+        var substitutions = new PageRenderer().CollectFontSubstitutions(publication);
+
+        Assert.DoesNotContain("Calibri", substitutions.Keys);
+    }
 }
