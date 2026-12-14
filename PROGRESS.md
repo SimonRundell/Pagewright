@@ -2,6 +2,71 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Phase 2 starts: select, move, resize, undo/redo
+
+Asked where phase 2 (core editor, DESIGN.md section 9) should start, given it's a large bullet list and
+the design doc itself says your actual day-to-day feature ranking should reorder it. You picked
+selection/move/resize. Scoped this first slice deliberately to just that plus undo/redo — not the
+rest of the same bullet (rotate, multi-select, group, z-order, align/distribute), which are listed
+under "Not done yet" below rather than half-built.
+
+**`MainWindow`** (`Pagewright.App`) gained real mouse interaction on the main canvas, all mutating the
+model only through `Pagewright.Core.Commands.CommandManager` (DESIGN.md section 5's "UI code must
+never mutate the model directly" — `SetFrameBoundsCommand` already existed from the original scaffold
+entry, unused until now):
+
+- **Click to select** a frame on the current page (topmost by `ZOrder` under the cursor), drawing a
+  dashed selection outline plus 8 resize handles, sized in screen pixels regardless of page zoom/size.
+- **Drag to move**, **drag a handle to resize** (anchor-based: the edge(s) not attached to the dragged
+  handle stay put, the dragged edge(s) follow the mouse directly — lets a handle cross the opposite
+  edge and naturally "flip" the frame rather than needing special-cased logic for it). Both mutate the
+  frame directly during the drag for live visual feedback, then on mouse-up revert to the pre-drag
+  bounds and replay the net change through one `SetFrameBoundsCommand` — so undo/redo sees one step
+  per gesture, not one per mouse-move event.
+- **Undo/Redo** toolbar buttons plus Ctrl+Z/Ctrl+Y, enabled/disabled via `CommandManager.StackChanged`.
+  `CommandManager.Reset()` (existed, unused until now) is called whenever a new file opens, so undo
+  history doesn't leak across documents.
+- Selection is cleared on page navigation (prev/next, thumbnail click) and on opening a new file,
+  since a selected frame reference from one page/document is meaningless on another.
+- Deliberately ignores frame rotation for hit-testing and the selection overlay (frames are selected/
+  resized as if `RotationDegrees` were 0) — rotate is explicitly a separate, not-yet-built item on the
+  same DESIGN.md bullet.
+
+**Verification split between live app testing and your own build**, worth recording accurately rather
+than overstating either side:
+- I verified **click-to-select** live myself (screenshot): clicking "Roadmap of the Internet.pub"'s
+  small label-box frame produced the exact dashed outline + handles around it, nothing else.
+- I attempted to verify **drag-to-move** the same way (simulated global mouse input stepping the
+  cursor), but stopped mid-test: a File Explorer window of yours came to the foreground and grew
+  during the drag, which looked like my synthetic input might be landing on your own concurrent
+  activity rather than Pagewright. Didn't retry or work around it — system-wide synthetic input isn't
+  worth that risk.
+- **You then built it yourself in Visual Studio 2026 and confirmed directly: move works, and resize
+  (dragging a handle) works too.** That's the real verification for those two; not independently
+  re-confirmed by me. Undo/redo specifically wasn't exercised in that check — worth a quick look next
+  time you're in the app, though the underlying `CommandManager` mechanics are already covered by
+  `CommandManagerTests` (bounds-change undo/redo, redo-stack-clears-on-new-execute), so this is a
+  "does the UI wiring call it correctly" check, not a "does undo/redo itself work" one.
+
+Build clean, tests still 17/17 (no new automated tests this entry — the new code is WPF mouse-event
+handling, which isn't practically unit-testable without a running Dispatcher/HwndSource and this
+project has no WPF test harness set up; covered by the live/VS verification above instead, per this
+project's "smoke test only, supervise everything else" testing policy).
+
+### Not done yet (same DESIGN.md phase 2 bullet, deliberately deferred, not half-built)
+
+- Rotate, multi-select, group, z-order (bring-to-front/send-to-back UI — the model's `ZOrder` and
+  `GroupId` already exist), align and distribute.
+- Delete-selected-frame (the `DeleteFrameCommand` needed for it already exists too, unused) — left out
+  of this slice to keep it to exactly what was picked, not because it's hard.
+
+### Next steps
+
+1. Pick the next phase 2 slice: rulers/guides, in-place text editing, picture insert/crop/fit/replace,
+   master pages, page add/delete/reorder, or round out this slice with delete/multi-select/z-order.
+2. Lower priority, unchanged: hyphenation/mid-word breaking, tabs beyond a fixed 36pt stop,
+   bullets/numbering, drop caps, the font-substitution `.config.json` user-editable table.
+
 ## 2026-12-14 (continued) — Phase 1 UI: thumbnail strip, import report panel, missing fonts panel, save/open .pgw
 
 Continuing "proceed" into DESIGN.md section 9's phase 1 list. `Pagewright.App`'s `MainWindow` gained

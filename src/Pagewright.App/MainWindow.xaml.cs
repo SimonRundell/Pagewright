@@ -5,41 +5,71 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
+using Pagewright.Core.Commands;
 using Pagewright.Core.Model;
 using Pagewright.Core.Serialization;
 using Pagewright.Import.Pub;
 using Pagewright.Render;
 using SkiaSharp;
 using SkiaSharp.Views.Desktop;
+using CommandManager = Pagewright.Core.Commands.CommandManager;
+using Frame = Pagewright.Core.Model.Frame;
+using Page = Pagewright.Core.Model.Page;
 
 namespace Pagewright.App;
 
 /// <summary>
-/// Phase 1 host (DESIGN.md section 9): open, view and convert. Started as the phase 0 spike 3 host;
-/// now also where real .pub files are opened (section 6.2's PubImporter) and the first editor-shaped
-/// UI lives — thumbnail strip, import report panel, missing fonts panel, save/open as .pgw. Still not
-/// a real editor shell (that's phase 2): no selection, no editing, just open/view/convert.
+/// Phase 1/2 host (DESIGN.md section 9): open, view, convert, and — new in this entry — the start of
+/// the core editor: click to select a frame on the current page, drag to move it, drag a handle to
+/// resize it, with undo/redo through the existing <see cref="CommandManager"/>. Still not a full
+/// editor shell: no rotate, multi-select, group, z-order, or align/distribute yet (DESIGN.md section
+/// 9 phase 2's other bullets) — see PROGRESS.md for what's deliberately deferred.
 /// </summary>
 public partial class MainWindow : Window
 {
     private Publication _publication;
     private int _pageIndex;
     private readonly PageRenderer _renderer = new();
+    private readonly CommandManager _commandManager = new();
+
+    private Frame? _selectedFrame;
+    private DragMode _dragMode = DragMode.None;
+    private SKPoint _dragStartPagePoint;
+    private (double Left, double Top, double Right, double Bottom) _dragStartBounds;
+
+    private const double HandleScreenPx = 8;
+    private const double MinFrameSizePt = 4;
 
     private int _framesThisSecond;
     private DateTime _fpsWindowStart = DateTime.UtcNow;
+
+    private enum DragMode
+    {
+        None,
+        Move,
+        ResizeTopLeft,
+        ResizeTop,
+        ResizeTopRight,
+        ResizeRight,
+        ResizeBottomRight,
+        ResizeBottom,
+        ResizeBottomLeft,
+        ResizeLeft,
+    }
 
     public MainWindow()
     {
         InitializeComponent();
         (_publication, _) = SamplePublicationFactory.CreateTwoHundredObjectPage();
 
+        _commandManager.StackChanged += (_, _) => UpdateUndoRedoButtons();
+
         CompositionTarget.Rendering += (_, _) => SkCanvas.InvalidateVisual();
         RebuildThumbnails();
         RebuildReportPanels();
     }
 
-    private Pagewright.Core.Model.Page CurrentPage => _publication.Pages[_pageIndex];
+    private Page CurrentPage => _publication.Pages[_pageIndex];
 
     private void SkCanvas_PaintSurface(object? sender, SKPaintSurfaceEventArgs e)
     {
@@ -50,6 +80,12 @@ public partial class MainWindow : Window
         canvas.Save();
         canvas.Scale(scale);
         _renderer.Render(canvas, _publication, CurrentPage);
+
+        if (_selectedFrame is not null && CurrentPage.Frames.Contains(_selectedFrame))
+        {
+            DrawSelectionOverlay(canvas, _selectedFrame, scale);
+        }
+
         canvas.Restore();
 
         TrackFps();
@@ -86,6 +122,8 @@ public partial class MainWindow : Window
         }
 
         _pageIndex = 0;
+        _selectedFrame = null;
+        _commandManager.Reset();
         UpdatePageIndicator();
         RebuildThumbnails();
         RebuildReportPanels();
@@ -115,6 +153,8 @@ public partial class MainWindow : Window
         }
 
         _pageIndex = 0;
+        _selectedFrame = null;
+        _commandManager.Reset();
         UpdatePageIndicator();
         RebuildThumbnails();
         RebuildReportPanels();
@@ -138,6 +178,7 @@ public partial class MainWindow : Window
         if (_pageIndex > 0)
         {
             _pageIndex--;
+            _selectedFrame = null;
             UpdatePageIndicator();
             HighlightSelectedThumbnail();
         }
@@ -148,6 +189,7 @@ public partial class MainWindow : Window
         if (_pageIndex < _publication.Pages.Count - 1)
         {
             _pageIndex++;
+            _selectedFrame = null;
             UpdatePageIndicator();
             HighlightSelectedThumbnail();
         }
@@ -205,6 +247,7 @@ public partial class MainWindow : Window
         if (sender is Border { Tag: int index })
         {
             _pageIndex = index;
+            _selectedFrame = null;
             UpdatePageIndicator();
             HighlightSelectedThumbnail();
         }
@@ -284,6 +327,297 @@ public partial class MainWindow : Window
             _framesThisSecond = 0;
             _fpsWindowStart = DateTime.UtcNow;
         }
+    }
+
+    // --- selection, move, resize (DESIGN.md section 9 phase 2) ------------------------------------
+
+    private void SkCanvas_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        SkCanvas.Focus();
+        var point = ScreenToPagePoint(e.GetPosition(SkCanvas));
+
+        if (_selectedFrame is not null && CurrentPage.Frames.Contains(_selectedFrame))
+        {
+            var handle = HitTestHandle(_selectedFrame, point);
+            if (handle != DragMode.None)
+            {
+                BeginDrag(handle, point, _selectedFrame);
+                SkCanvas.CaptureMouse();
+                return;
+            }
+        }
+
+        _selectedFrame = HitTestFrame(point);
+        if (_selectedFrame is not null)
+        {
+            BeginDrag(DragMode.Move, point, _selectedFrame);
+            SkCanvas.CaptureMouse();
+        }
+    }
+
+    private void SkCanvas_MouseMove(object sender, MouseEventArgs e)
+    {
+        var point = ScreenToPagePoint(e.GetPosition(SkCanvas));
+
+        if (_dragMode == DragMode.None)
+        {
+            UpdateHoverCursor(point);
+            return;
+        }
+
+        if (_selectedFrame is null)
+        {
+            return;
+        }
+
+        ApplyDrag(point);
+    }
+
+    private void SkCanvas_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        SkCanvas.ReleaseMouseCapture();
+
+        if (_dragMode == DragMode.None || _selectedFrame is null)
+        {
+            _dragMode = DragMode.None;
+            return;
+        }
+
+        var frame = _selectedFrame;
+        var finalX = frame.X;
+        var finalY = frame.Y;
+        var finalWidth = frame.Width;
+        var finalHeight = frame.Height;
+
+        // Revert to the pre-drag bounds so SetFrameBoundsCommand's constructor captures the correct
+        // "old" state, then let the command apply the final state — every mutation ends up going
+        // through the command manager (DESIGN.md section 5) even though the drag itself mutated the
+        // frame live, for visual feedback, without a command per mouse-move event.
+        var (startLeft, startTop, startRight, startBottom) = _dragStartBounds;
+        frame.X = startLeft;
+        frame.Y = startTop;
+        frame.Width = startRight - startLeft;
+        frame.Height = startBottom - startTop;
+
+        var unchanged = Math.Abs(finalX - frame.X) < 0.01 && Math.Abs(finalY - frame.Y) < 0.01 &&
+                         Math.Abs(finalWidth - frame.Width) < 0.01 && Math.Abs(finalHeight - frame.Height) < 0.01;
+        if (!unchanged)
+        {
+            var description = _dragMode == DragMode.Move ? "Move frame" : "Resize frame";
+            _commandManager.Execute(new SetFrameBoundsCommand(frame, finalX, finalY, finalWidth, finalHeight, description));
+        }
+
+        _dragMode = DragMode.None;
+    }
+
+    private void BeginDrag(DragMode mode, SKPoint startPoint, Frame frame)
+    {
+        _dragMode = mode;
+        _dragStartPagePoint = startPoint;
+        _dragStartBounds = (frame.X, frame.Y, frame.X + frame.Width, frame.Y + frame.Height);
+    }
+
+    private void ApplyDrag(SKPoint current)
+    {
+        if (_selectedFrame is null)
+        {
+            return;
+        }
+
+        var (left, top, right, bottom) = _dragStartBounds;
+
+        if (_dragMode == DragMode.Move)
+        {
+            var dx = current.X - _dragStartPagePoint.X;
+            var dy = current.Y - _dragStartPagePoint.Y;
+            _selectedFrame.X = left + dx;
+            _selectedFrame.Y = top + dy;
+            return;
+        }
+
+        // Anchor-based resize: the edge(s) not attached to the dragged handle stay exactly where
+        // they started, and the dragged edge(s) follow the mouse directly (not a delta) — Min/Max
+        // below naturally lets a handle drag past the opposite edge and "flip" the frame rather than
+        // needing special-cased flip logic.
+        var newLeft = MovesLeft(_dragMode) ? current.X : left;
+        var newTop = MovesTop(_dragMode) ? current.Y : top;
+        var newRight = MovesRight(_dragMode) ? current.X : right;
+        var newBottom = MovesBottom(_dragMode) ? current.Y : bottom;
+
+        _selectedFrame.X = Math.Min(newLeft, newRight);
+        _selectedFrame.Width = Math.Max(MinFrameSizePt, Math.Abs(newRight - newLeft));
+        _selectedFrame.Y = Math.Min(newTop, newBottom);
+        _selectedFrame.Height = Math.Max(MinFrameSizePt, Math.Abs(newBottom - newTop));
+    }
+
+    private static bool MovesLeft(DragMode m) => m is DragMode.ResizeTopLeft or DragMode.ResizeLeft or DragMode.ResizeBottomLeft;
+    private static bool MovesRight(DragMode m) => m is DragMode.ResizeTopRight or DragMode.ResizeRight or DragMode.ResizeBottomRight;
+    private static bool MovesTop(DragMode m) => m is DragMode.ResizeTopLeft or DragMode.ResizeTop or DragMode.ResizeTopRight;
+    private static bool MovesBottom(DragMode m) => m is DragMode.ResizeBottomLeft or DragMode.ResizeBottom or DragMode.ResizeBottomRight;
+
+    private void UpdateHoverCursor(SKPoint point)
+    {
+        if (_selectedFrame is not null && CurrentPage.Frames.Contains(_selectedFrame))
+        {
+            var handle = HitTestHandle(_selectedFrame, point);
+            if (handle != DragMode.None)
+            {
+                SkCanvas.Cursor = CursorForHandle(handle);
+                return;
+            }
+
+            if (IsInsideFrame(_selectedFrame, point))
+            {
+                SkCanvas.Cursor = Cursors.SizeAll;
+                return;
+            }
+        }
+
+        SkCanvas.Cursor = HitTestFrame(point) is not null ? Cursors.Hand : Cursors.Arrow;
+    }
+
+    private static Cursor CursorForHandle(DragMode handle) => handle switch
+    {
+        DragMode.ResizeTopLeft or DragMode.ResizeBottomRight => Cursors.SizeNWSE,
+        DragMode.ResizeTopRight or DragMode.ResizeBottomLeft => Cursors.SizeNESW,
+        DragMode.ResizeLeft or DragMode.ResizeRight => Cursors.SizeWE,
+        DragMode.ResizeTop or DragMode.ResizeBottom => Cursors.SizeNS,
+        _ => Cursors.Arrow,
+    };
+
+    private Frame? HitTestFrame(SKPoint point)
+    {
+        return CurrentPage.Frames.OrderByDescending(f => f.ZOrder).FirstOrDefault(frame => IsInsideFrame(frame, point));
+    }
+
+    private static bool IsInsideFrame(Frame frame, SKPoint point) =>
+        point.X >= frame.X && point.X <= frame.X + frame.Width &&
+        point.Y >= frame.Y && point.Y <= frame.Y + frame.Height;
+
+    private DragMode HitTestHandle(Frame frame, SKPoint point)
+    {
+        var scale = GetPageScale();
+        if (scale <= 0)
+        {
+            return DragMode.None;
+        }
+
+        var tolerance = HandleScreenPx / scale;
+        foreach (var (mode, hx, hy) in GetHandles(frame.X, frame.Y, frame.X + frame.Width, frame.Y + frame.Height))
+        {
+            if (Math.Abs(point.X - hx) <= tolerance && Math.Abs(point.Y - hy) <= tolerance)
+            {
+                return mode;
+            }
+        }
+
+        return DragMode.None;
+    }
+
+    private static (DragMode Mode, double X, double Y)[] GetHandles(double left, double top, double right, double bottom)
+    {
+        var midX = (left + right) / 2;
+        var midY = (top + bottom) / 2;
+        return
+        [
+            (DragMode.ResizeTopLeft, left, top),
+            (DragMode.ResizeTop, midX, top),
+            (DragMode.ResizeTopRight, right, top),
+            (DragMode.ResizeRight, right, midY),
+            (DragMode.ResizeBottomRight, right, bottom),
+            (DragMode.ResizeBottom, midX, bottom),
+            (DragMode.ResizeBottomLeft, left, bottom),
+            (DragMode.ResizeLeft, left, midY),
+        ];
+    }
+
+    /// <summary>Draws the dashed selection outline plus the 8 resize handles, in page-point space so they stay the same screen size regardless of page size or window zoom.</summary>
+    private void DrawSelectionOverlay(SKCanvas canvas, Frame frame, float scale)
+    {
+        var left = frame.X;
+        var top = frame.Y;
+        var right = frame.X + frame.Width;
+        var bottom = frame.Y + frame.Height;
+        var handleSize = HandleScreenPx / scale;
+
+        using var outline = new SKPaint
+        {
+            Style = SKPaintStyle.Stroke,
+            Color = SKColors.DodgerBlue,
+            StrokeWidth = 1.5f / scale,
+            PathEffect = SKPathEffect.CreateDash(new[] { 4f / scale, 3f / scale }, 0),
+            IsAntialias = true,
+        };
+        canvas.DrawRect(SKRect.Create((float)left, (float)top, (float)(right - left), (float)(bottom - top)), outline);
+
+        using var handleFill = new SKPaint { Style = SKPaintStyle.Fill, Color = SKColors.White, IsAntialias = true };
+        using var handleStroke = new SKPaint { Style = SKPaintStyle.Stroke, Color = SKColors.DodgerBlue, StrokeWidth = 1f / scale, IsAntialias = true };
+
+        foreach (var (_, hx, hy) in GetHandles(left, top, right, bottom))
+        {
+            var handleRect = SKRect.Create((float)(hx - handleSize / 2), (float)(hy - handleSize / 2), (float)handleSize, (float)handleSize);
+            canvas.DrawRect(handleRect, handleFill);
+            canvas.DrawRect(handleRect, handleStroke);
+        }
+    }
+
+    private float GetPageScale()
+    {
+        var canvasSize = SkCanvas.CanvasSize;
+        if (_publication.PageWidthPt <= 0 || _publication.PageHeightPt <= 0)
+        {
+            return 0;
+        }
+
+        return (float)Math.Min(canvasSize.Width / _publication.PageWidthPt, canvasSize.Height / _publication.PageHeightPt);
+    }
+
+    private SKPoint ScreenToPagePoint(Point wpfPoint)
+    {
+        var scale = GetPageScale();
+        if (scale <= 0)
+        {
+            return default;
+        }
+
+        var canvasSize = SkCanvas.CanvasSize;
+        var pixelsPerDipX = SkCanvas.ActualWidth > 0 ? canvasSize.Width / (float)SkCanvas.ActualWidth : 1f;
+        var pixelsPerDipY = SkCanvas.ActualHeight > 0 ? canvasSize.Height / (float)SkCanvas.ActualHeight : 1f;
+
+        var pixelX = (float)wpfPoint.X * pixelsPerDipX;
+        var pixelY = (float)wpfPoint.Y * pixelsPerDipY;
+        return new SKPoint(pixelX / scale, pixelY / scale);
+    }
+
+    // --- undo/redo ---------------------------------------------------------------------------------
+
+    private void UndoButton_Click(object sender, RoutedEventArgs e) => _commandManager.Undo();
+
+    private void RedoButton_Click(object sender, RoutedEventArgs e) => _commandManager.Redo();
+
+    private void Window_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (Keyboard.Modifiers != ModifierKeys.Control)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Z)
+        {
+            _commandManager.Undo();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Y)
+        {
+            _commandManager.Redo();
+            e.Handled = true;
+        }
+    }
+
+    private void UpdateUndoRedoButtons()
+    {
+        UndoButton.IsEnabled = _commandManager.CanUndo;
+        RedoButton.IsEnabled = _commandManager.CanRedo;
     }
 
     private void ExportPdfButton_Click(object sender, RoutedEventArgs e)
