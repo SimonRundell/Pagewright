@@ -27,14 +27,15 @@ the size change along with the typing that caused it, not just the text.
 ### Verification
 
 Build clean, 33/33 tests (1 new: `PageRendererTests` confirms a too-small frame is reported overflowed
-and a roomy one isn't). Didn't get a clean live screenshot of the fix in action this round — the
-double-click-to-edit path still carries the same "don't simulate sustained keyboard input on a shared
+and a roomy one isn't). **You confirmed live: works as expected** — growing while typing, and
+Ctrl+Z reverting size together with text. I didn't get a clean live screenshot of my own this round —
+the double-click-to-edit path carries the same "don't simulate sustained keyboard input on a shared
 desktop" caveat as the previous entry, and a separate attempt to at least open a real `.pub` file for
 a mouse-only check kept failing on the native Open-file dialog not responding reliably to a synthetic
-double-click (automation flakiness, nothing to do with Pagewright itself). Worth checking live next
-time you're in the app: type past a text frame's bottom edge and confirm it grows instead of hiding
-the text, then Ctrl+Z and confirm both the text and the size revert together; also worth seeing the
-red corner mark on a frame you deliberately shrink below its text's needs.
+double-click (automation flakiness, nothing to do with Pagewright itself) — so this was you verifying
+it cold, not confirming something I'd already seen work. Still worth a look sometime at the red corner
+mark specifically (deliberately shrinking a frame below its text's needs) — that part wasn't
+mentioned, and growing while editing means it may never have come up.
 
 ### Next steps
 
