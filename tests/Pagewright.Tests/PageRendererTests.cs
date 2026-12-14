@@ -55,6 +55,29 @@ public class PageRendererTests
     }
 
     [Fact]
+    public void Render_TextFrameTooSmallForItsStory_IsReportedAsOverflowed()
+    {
+        var publication = new Publication { PageWidthPt = 612, PageHeightPt = 792 };
+        var story = new Story();
+        story.Paragraphs.Add(new Paragraph { Runs = { new Run { Text = "This sentence is far too long to fit in a one-line-tall text frame.", Overrides = new CharacterStyle { Name = "(test)", FontSizePt = 14 } } } });
+        publication.Stories[story.Id] = story;
+
+        var tooSmall = new TextFrame { StoryId = story.Id, X = 0, Y = 0, Width = 60, Height = 16 };
+        var roomy = new TextFrame { StoryId = story.Id, X = 0, Y = 100, Width = 500, Height = 500 };
+        var page = new Page();
+        page.Frames.Add(tooSmall);
+        page.Frames.Add(roomy);
+        publication.Pages.Add(page);
+
+        var renderer = new PageRenderer();
+        using var surface = SKSurface.Create(new SKImageInfo(612, 792));
+        renderer.Render(surface.Canvas, publication, page);
+
+        Assert.Contains(tooSmall, renderer.LastOverflowedFrames);
+        Assert.DoesNotContain(roomy, renderer.LastOverflowedFrames);
+    }
+
+    [Fact]
     public void PdfExporter_Export_ProducesNonEmptyFile()
     {
         var publication = new Publication { PageWidthPt = 612, PageHeightPt = 792 };

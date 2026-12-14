@@ -11,6 +11,16 @@ namespace Pagewright.Render;
 public sealed class PageRenderer
 {
     private readonly FrameLayoutEngine _layoutEngine = new();
+    private readonly List<Frame> _lastOverflowedFrames = [];
+
+    /// <summary>
+    /// Which text frames didn't fit all their text at the font scale actually used, from the most
+    /// recent <see cref="Render"/> call — for a permanent "this frame is cut off" indicator, since
+    /// frames don't auto-grow on their own (Publisher's own default behaviour too; only the actively-
+    /// edited frame in <c>MainWindow</c> grows live while typing). Valid only until the next
+    /// <see cref="Render"/> call.
+    /// </summary>
+    public IReadOnlyList<Frame> LastOverflowedFrames => _lastOverflowedFrames;
 
     /// <summary>
     /// Lays out every text frame once, purely to collect which requested font names got substituted
@@ -47,6 +57,7 @@ public sealed class PageRenderer
     public void Render(SKCanvas canvas, Publication publication, Page page)
     {
         canvas.Clear(SKColors.White);
+        _lastOverflowedFrames.Clear();
 
         if (page.MasterPageId is Guid masterId)
         {
@@ -193,6 +204,10 @@ public sealed class PageRenderer
         if (publication.Stories.TryGetValue(frame.StoryId, out var story))
         {
             var layout = _layoutEngine.Layout(story, frame, publication.Styles, publication.FontScheme);
+            if (layout.Overflowed)
+            {
+                _lastOverflowedFrames.Add(frame);
+            }
 
             canvas.Save();
             canvas.Translate((float)frame.X, (float)frame.Y);

@@ -2,6 +2,47 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Fix: overflowing text silently disappeared while editing
+
+You tried the previous entry's text editing live: it worked, but typing past a frame's bottom edge
+made the overflowing text just vanish with no explanation, until you manually resized the frame.
+Asked how to fix it; you picked both options on offer.
+
+**Permanent overflow indicator.** `PageRenderer` now records, during each `Render` call, which text
+frames didn't fit all their text (`LastOverflowedFrames`) — it already computes this internally via
+`FrameLayoutResult.Overflowed`, just discarded it before now. `MainWindow` draws a small red corner
+mark on any such frame, matching what Publisher itself shows for a frame that's cut off (it doesn't
+auto-grow by default either). Covered by a new `PageRendererTests` case.
+
+**Live auto-grow while editing.** New `MainWindow.GrowFrameIfOverflowing`: after every text mutation
+(typing, Backspace/Delete, Enter) and once when editing starts, if the frame's current text doesn't
+fit, it grows the frame's height just enough to show all of it — found by laying the same text out
+again at an effectively unbounded height and reading where the last line actually ends, rather than
+stepping the height up repeatedly. Width, margins and column layout are untouched, so this never
+re-flows line breaks, only how many of the already-broken lines are visible. The grown height is
+captured alongside the text snapshot and committed together in one step (a `CompositeCommand` of a
+`SetFrameBoundsCommand` + the text's `SetStoryTextCommand` when both changed) — so one Ctrl+Z undoes
+the size change along with the typing that caused it, not just the text.
+
+### Verification
+
+Build clean, 33/33 tests (1 new: `PageRendererTests` confirms a too-small frame is reported overflowed
+and a roomy one isn't). Didn't get a clean live screenshot of the fix in action this round — the
+double-click-to-edit path still carries the same "don't simulate sustained keyboard input on a shared
+desktop" caveat as the previous entry, and a separate attempt to at least open a real `.pub` file for
+a mouse-only check kept failing on the native Open-file dialog not responding reliably to a synthetic
+double-click (automation flakiness, nothing to do with Pagewright itself). Worth checking live next
+time you're in the app: type past a text frame's bottom edge and confirm it grows instead of hiding
+the text, then Ctrl+Z and confirm both the text and the size revert together; also worth seeing the
+red corner mark on a frame you deliberately shrink below its text's needs.
+
+### Next steps
+
+1. Pick the next phase 2 area: page management, picture frame editing, rulers/guides, master pages,
+   or round out text editing (Up/Down, Home/End, range selection, character formatting UI).
+2. Lower priority, unchanged: hyphenation/mid-word breaking, tabs beyond a fixed 36pt stop,
+   bullets/numbering, drop caps, the font-substitution `.config.json` user-editable table.
+
 ## 2026-12-14 (continued) — In-place text editing
 
 Next phase 2 area, your pick over page management/picture frames/rulers/master pages. Double-click a

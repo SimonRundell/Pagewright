@@ -49,6 +49,7 @@ public partial class MainWindow : Window
     private TextFrame? _editingFrame;
     private CaretPosition _caretPosition;
     private List<Paragraph>? _textEditBeforeSnapshot;
+    private double _textEditBeforeHeight;
 
     private const double HandleScreenPx = 8;
     private const double MinFrameSizePt = 4;
@@ -94,6 +95,11 @@ public partial class MainWindow : Window
         canvas.Save();
         canvas.Scale(scale);
         _renderer.Render(canvas, _publication, CurrentPage);
+
+        foreach (var overflowed in _renderer.LastOverflowedFrames)
+        {
+            DrawOverflowIndicator(canvas, overflowed, scale);
+        }
 
         var drawHandles = _selectedFrames.Count == 1;
         foreach (var frame in _selectedFrames)
@@ -729,6 +735,23 @@ public partial class MainWindow : Window
         canvas.DrawRect(rect, stroke);
     }
 
+    /// <summary>Small red corner mark on a frame whose text didn't all fit (DESIGN.md: frames don't auto-grow on their own; this is the only sign a reader gets that something's cut off).</summary>
+    private static void DrawOverflowIndicator(SKCanvas canvas, Frame frame, float scale)
+    {
+        var size = 7f / scale;
+        var x = (float)(frame.X + frame.Width);
+        var y = (float)(frame.Y + frame.Height);
+
+        using var path = new SKPath();
+        path.MoveTo(x - size, y);
+        path.LineTo(x, y);
+        path.LineTo(x, y - size);
+        path.Close();
+
+        using var paint = new SKPaint { Style = SKPaintStyle.Fill, Color = SKColors.Red, IsAntialias = true };
+        canvas.DrawPath(path, paint);
+    }
+
     private float GetPageScale()
     {
         var canvasSize = SkCanvas.CanvasSize;
@@ -857,8 +880,13 @@ public partial class MainWindow : Window
     private void BeginTextEdit(TextFrame frame, SKPoint clickPointPage)
     {
         _editingFrame = frame;
+        _textEditBeforeHeight = frame.Height;
         var story = _publication.Stories[frame.StoryId];
         _textEditBeforeSnapshot = StoryEditor.CloneParagraphs(story.Paragraphs);
+
+        // The frame might already be overflowing from import, before any typing — grow it now so
+        // you can see the whole thing you're about to edit, not just what fit before.
+        GrowFrameIfOverflowing(frame, story);
 
         var layout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
         _caretPosition = TextHitTester.HitTest(layout, clickPointPage.X - frame.X, clickPointPage.Y - frame.Y);
@@ -867,7 +895,9 @@ public partial class MainWindow : Window
     /// <summary>
     /// Ends the current text-edit session, pushing the net change as one undo/redo step (not one per
     /// keystroke) — the same "revert live state, then let the command apply it" pattern as frame move/
-    /// resize. A no-op, pushing nothing, if nothing actually changed.
+    /// resize. Bundles any live auto-grow (<see cref="GrowFrameIfOverflowing"/>) into the same step, so
+    /// undoing the edit also undoes the size change that came with it. A no-op, pushing nothing, if
+    /// nothing actually changed.
     /// </summary>
     private void CommitTextEdit()
     {
@@ -878,6 +908,7 @@ public partial class MainWindow : Window
 
         var frame = _editingFrame;
         var before = _textEditBeforeSnapshot ?? [];
+        var beforeHeight = _textEditBeforeHeight;
         _editingFrame = null;
         _textEditBeforeSnapshot = null;
 
@@ -887,12 +918,60 @@ public partial class MainWindow : Window
         }
 
         var after = StoryEditor.CloneParagraphs(story.Paragraphs);
-        ReplaceParagraphs(story, before);
+        var afterHeight = frame.Height;
 
-        if (!ParagraphTextsEqual(before, after))
+        ReplaceParagraphs(story, before);
+        frame.Height = beforeHeight;
+
+        var textChanged = !ParagraphTextsEqual(before, after);
+        var heightChanged = Math.Abs(afterHeight - beforeHeight) > 0.01;
+        if (!textChanged && !heightChanged)
         {
-            _commandManager.Execute(new SetStoryTextCommand(story, before, after));
+            return;
         }
+
+        var commands = new List<ICommand>();
+        if (heightChanged)
+        {
+            commands.Add(new SetFrameBoundsCommand(frame, frame.X, frame.Y, frame.Width, afterHeight, "Grow text frame"));
+        }
+        if (textChanged)
+        {
+            commands.Add(new SetStoryTextCommand(story, before, after));
+        }
+
+        ExecuteAsOne(commands, "Edit text");
+    }
+
+    /// <summary>
+    /// If the frame's current text doesn't all fit at its current height, grows it just enough to show
+    /// all of it. Frames don't auto-grow by default in Publisher either, but leaving text invisible
+    /// with no explanation while actively typing into it is worse than temporarily growing the box —
+    /// the grown height is undoable together with the edit that caused it (<see cref="CommitTextEdit"/>).
+    /// Width, margins and column layout are unchanged, so this doesn't re-flow line breaks, only how
+    /// many of the already-broken lines are visible.
+    /// </summary>
+    private void GrowFrameIfOverflowing(TextFrame frame, Story story)
+    {
+        var layout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
+        if (!layout.Overflowed)
+        {
+            return;
+        }
+
+        var originalHeight = frame.Height;
+        frame.Height = 100_000;
+        var fullLayout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
+        frame.Height = originalHeight;
+
+        if (fullLayout.Lines.Count == 0)
+        {
+            return;
+        }
+
+        var lastLine = fullLayout.Lines[^1];
+        var neededHeight = lastLine.Top + lastLine.Height + frame.MarginTopPt + frame.MarginBottomPt;
+        frame.Height = Math.Max(originalHeight, neededHeight);
     }
 
     private static void ReplaceParagraphs(Story story, List<Paragraph> snapshot)
@@ -919,12 +998,15 @@ public partial class MainWindow : Window
                 {
                     _caretPosition = afterBackspace;
                 }
+                GrowFrameIfOverflowing(frame, story);
                 break;
             case Key.Delete:
                 StoryEditor.DeleteForward(story, _caretPosition);
+                GrowFrameIfOverflowing(frame, story);
                 break;
             case Key.Enter:
                 _caretPosition = StoryEditor.InsertParagraphBreak(story, _caretPosition);
+                GrowFrameIfOverflowing(frame, story);
                 break;
             case Key.Left:
                 _caretPosition = MoveCaretLeft(story, _caretPosition);
@@ -948,6 +1030,7 @@ public partial class MainWindow : Window
 
         var story = _publication.Stories[_editingFrame.StoryId];
         _caretPosition = StoryEditor.InsertText(story, _caretPosition, e.Text);
+        GrowFrameIfOverflowing(_editingFrame, story);
         e.Handled = true;
     }
 
