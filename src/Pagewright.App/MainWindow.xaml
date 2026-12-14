@@ -6,7 +6,7 @@
         xmlns:local="clr-namespace:Pagewright.App"
         xmlns:skia="clr-namespace:SkiaSharp.Views.WPF;assembly=SkiaSharp.Views.WPF"
         mc:Ignorable="d"
-        Title="Pagewright" Height="800" Width="1100">
+        Title="Pagewright" Height="800" Width="1100" Icon="Pagewright.ico">
     <DockPanel>
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
             <Button x:Name="ExportPdfButton" Content="Export PDF" Margin="6" Padding="8,4" Click="ExportPdfButton_Click" />
