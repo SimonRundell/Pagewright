@@ -1,3 +1,4 @@
+using Pagewright.Core.Editing;
 using Pagewright.Core.Model;
 
 namespace Pagewright.Core.Commands;
@@ -73,6 +74,38 @@ public sealed class DeleteFrameCommand : ICommand
     }
 
     public void Undo() => _page.Frames.Insert(Math.Clamp(_index, 0, _page.Frames.Count), _frame);
+}
+
+/// <summary>
+/// Replaces a story's paragraphs wholesale with a snapshot (DESIGN.md section 9 phase 2's in-place
+/// text editing). One command per edit session, not per keystroke: the caller (MainWindow) captures
+/// the "before" snapshot when editing starts and the "after" snapshot when it ends, so a whole typing
+/// session undoes as one step.
+/// </summary>
+public sealed class SetStoryTextCommand : ICommand
+{
+    private readonly Story _story;
+    private readonly List<Paragraph> _before;
+    private readonly List<Paragraph> _after;
+
+    public string Description => "Edit text";
+
+    public SetStoryTextCommand(Story story, List<Paragraph> before, List<Paragraph> after)
+    {
+        _story = story;
+        _before = before;
+        _after = after;
+    }
+
+    public void Execute() => Replace(_after);
+
+    public void Undo() => Replace(_before);
+
+    private void Replace(List<Paragraph> snapshot)
+    {
+        _story.Paragraphs.Clear();
+        _story.Paragraphs.AddRange(StoryEditor.CloneParagraphs(snapshot));
+    }
 }
 
 /// <summary>Changes a frame's paint order (DESIGN.md section 9 phase 2's "z-order"), restoring the previous value on undo.</summary>

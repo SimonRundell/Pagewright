@@ -6,9 +6,11 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Microsoft.Win32;
 using Pagewright.Core.Commands;
+using Pagewright.Core.Editing;
 using Pagewright.Core.Model;
 using Pagewright.Core.Serialization;
 using Pagewright.Import.Pub;
+using Pagewright.Layout;
 using Pagewright.Render;
 using SkiaSharp;
 using SkiaSharp.Views.Desktop;
@@ -23,10 +25,11 @@ namespace Pagewright.App;
 /// Phase 1/2 host (DESIGN.md section 9): open, view, convert, and the start of the core editor:
 /// click to select a frame on the current page (shift/ctrl-click or marquee-drag to select several),
 /// drag to move the selection, drag a handle to resize a single selected frame, Delete to remove the
-/// selection, Bring to front/Send to back to reorder it, all through the existing
-/// <see cref="CommandManager"/> with undo/redo. Still not a full editor shell: no rotate, group, or
-/// align/distribute yet (DESIGN.md section 9 phase 2's other bullets) — see PROGRESS.md for what's
-/// deliberately deferred.
+/// selection, Bring to front/Send to back to reorder it, double-click a text frame to type into it
+/// directly — all through the existing <see cref="CommandManager"/> with undo/redo (text editing is
+/// the one exception: Ctrl+Z/Y are inert mid-edit, see <see cref="CommitTextEdit"/>). Still not a full
+/// editor shell: no rotate, group, or align/distribute, and text editing has no Up/Down or Home/End
+/// yet — see PROGRESS.md for what's deliberately deferred.
 /// </summary>
 public partial class MainWindow : Window
 {
@@ -34,6 +37,7 @@ public partial class MainWindow : Window
     private int _pageIndex;
     private readonly PageRenderer _renderer = new();
     private readonly CommandManager _commandManager = new();
+    private readonly FrameLayoutEngine _layoutEngine = new();
 
     private readonly List<Frame> _selectedFrames = [];
     private DragMode _dragMode = DragMode.None;
@@ -41,6 +45,10 @@ public partial class MainWindow : Window
     private readonly Dictionary<Frame, (double Left, double Top, double Right, double Bottom)> _dragStartBoundsByFrame = [];
     private SKPoint _marqueeStart;
     private SKPoint _marqueeCurrent;
+
+    private TextFrame? _editingFrame;
+    private CaretPosition _caretPosition;
+    private List<Paragraph>? _textEditBeforeSnapshot;
 
     private const double HandleScreenPx = 8;
     private const double MinFrameSizePt = 4;
@@ -90,7 +98,7 @@ public partial class MainWindow : Window
         var drawHandles = _selectedFrames.Count == 1;
         foreach (var frame in _selectedFrames)
         {
-            if (CurrentPage.Frames.Contains(frame))
+            if (frame != _editingFrame && CurrentPage.Frames.Contains(frame))
             {
                 DrawSelectionOverlay(canvas, frame, scale, drawHandles);
             }
@@ -99,6 +107,11 @@ public partial class MainWindow : Window
         if (_dragMode == DragMode.Marquee)
         {
             DrawMarqueeOverlay(canvas, scale);
+        }
+
+        if (_editingFrame is not null && CurrentPage.Frames.Contains(_editingFrame))
+        {
+            DrawTextCaret(canvas, _editingFrame, scale);
         }
 
         canvas.Restore();
@@ -138,6 +151,8 @@ public partial class MainWindow : Window
 
         _pageIndex = 0;
         _selectedFrames.Clear();
+        _editingFrame = null;
+        _textEditBeforeSnapshot = null;
         _commandManager.Reset();
         UpdatePageIndicator();
         RebuildThumbnails();
@@ -169,6 +184,8 @@ public partial class MainWindow : Window
 
         _pageIndex = 0;
         _selectedFrames.Clear();
+        _editingFrame = null;
+        _textEditBeforeSnapshot = null;
         _commandManager.Reset();
         UpdatePageIndicator();
         RebuildThumbnails();
@@ -192,6 +209,7 @@ public partial class MainWindow : Window
     {
         if (_pageIndex > 0)
         {
+            CommitTextEdit();
             _pageIndex--;
             _selectedFrames.Clear();
             UpdatePageIndicator();
@@ -203,6 +221,7 @@ public partial class MainWindow : Window
     {
         if (_pageIndex < _publication.Pages.Count - 1)
         {
+            CommitTextEdit();
             _pageIndex++;
             _selectedFrames.Clear();
             UpdatePageIndicator();
@@ -261,6 +280,7 @@ public partial class MainWindow : Window
     {
         if (sender is Border { Tag: int index })
         {
+            CommitTextEdit();
             _pageIndex = index;
             _selectedFrames.Clear();
             UpdatePageIndicator();
@@ -350,6 +370,30 @@ public partial class MainWindow : Window
     {
         SkCanvas.Focus();
         var point = ScreenToPagePoint(e.GetPosition(SkCanvas));
+
+        if (_editingFrame is not null)
+        {
+            if (IsInsideFrame(_editingFrame, point))
+            {
+                // Still editing the same frame — just move the caret to the click, don't fall
+                // through to selection/drag logic at all.
+                var story = _publication.Stories[_editingFrame.StoryId];
+                var layout = _layoutEngine.Layout(story, _editingFrame, _publication.Styles, _publication.FontScheme);
+                _caretPosition = TextHitTester.HitTest(layout, point.X - _editingFrame.X, point.Y - _editingFrame.Y);
+                return;
+            }
+
+            // Clicked outside the frame being edited: commit it, then handle this click normally
+            // (which may itself be a double-click starting a new edit elsewhere).
+            CommitTextEdit();
+        }
+
+        if (e.ClickCount == 2 && HitTestFrame(point) is TextFrame textFrame)
+        {
+            BeginTextEdit(textFrame, point);
+            return;
+        }
+
         var additive = (Keyboard.Modifiers & (ModifierKeys.Shift | ModifierKeys.Control)) != 0;
 
         // Resize handles only show, and only apply, for a single-frame selection — scaling several
@@ -721,6 +765,14 @@ public partial class MainWindow : Window
 
     private void Window_KeyDown(object sender, KeyEventArgs e)
     {
+        if (_editingFrame is not null)
+        {
+            // Ctrl+Z/Y are deliberately inert mid-edit rather than undoing something from before
+            // typing started — see CommitTextEdit and PROGRESS.md.
+            HandleTextEditKey(e);
+            return;
+        }
+
         if (Keyboard.Modifiers == ModifierKeys.Control)
         {
             if (e.Key == Key.Z)
@@ -798,6 +850,152 @@ public partial class MainWindow : Window
         }
 
         ExecuteAsOne(commands, toFront ? "Bring to front" : "Send to back");
+    }
+
+    // --- in-place text editing (DESIGN.md section 9 phase 2) --------------------------------------
+
+    private void BeginTextEdit(TextFrame frame, SKPoint clickPointPage)
+    {
+        _editingFrame = frame;
+        var story = _publication.Stories[frame.StoryId];
+        _textEditBeforeSnapshot = StoryEditor.CloneParagraphs(story.Paragraphs);
+
+        var layout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
+        _caretPosition = TextHitTester.HitTest(layout, clickPointPage.X - frame.X, clickPointPage.Y - frame.Y);
+    }
+
+    /// <summary>
+    /// Ends the current text-edit session, pushing the net change as one undo/redo step (not one per
+    /// keystroke) — the same "revert live state, then let the command apply it" pattern as frame move/
+    /// resize. A no-op, pushing nothing, if nothing actually changed.
+    /// </summary>
+    private void CommitTextEdit()
+    {
+        if (_editingFrame is null)
+        {
+            return;
+        }
+
+        var frame = _editingFrame;
+        var before = _textEditBeforeSnapshot ?? [];
+        _editingFrame = null;
+        _textEditBeforeSnapshot = null;
+
+        if (!_publication.Stories.TryGetValue(frame.StoryId, out var story))
+        {
+            return;
+        }
+
+        var after = StoryEditor.CloneParagraphs(story.Paragraphs);
+        ReplaceParagraphs(story, before);
+
+        if (!ParagraphTextsEqual(before, after))
+        {
+            _commandManager.Execute(new SetStoryTextCommand(story, before, after));
+        }
+    }
+
+    private static void ReplaceParagraphs(Story story, List<Paragraph> snapshot)
+    {
+        story.Paragraphs.Clear();
+        story.Paragraphs.AddRange(StoryEditor.CloneParagraphs(snapshot));
+    }
+
+    private static bool ParagraphTextsEqual(List<Paragraph> a, List<Paragraph> b) =>
+        a.Count == b.Count && a.Zip(b).All(pair => pair.First.PlainText == pair.Second.PlainText);
+
+    private void HandleTextEditKey(KeyEventArgs e)
+    {
+        var frame = _editingFrame!;
+        var story = _publication.Stories[frame.StoryId];
+
+        switch (e.Key)
+        {
+            case Key.Escape:
+                CommitTextEdit();
+                break;
+            case Key.Back:
+                if (StoryEditor.DeleteBackward(story, _caretPosition) is { } afterBackspace)
+                {
+                    _caretPosition = afterBackspace;
+                }
+                break;
+            case Key.Delete:
+                StoryEditor.DeleteForward(story, _caretPosition);
+                break;
+            case Key.Enter:
+                _caretPosition = StoryEditor.InsertParagraphBreak(story, _caretPosition);
+                break;
+            case Key.Left:
+                _caretPosition = MoveCaretLeft(story, _caretPosition);
+                break;
+            case Key.Right:
+                _caretPosition = MoveCaretRight(story, _caretPosition);
+                break;
+            default:
+                return;
+        }
+
+        e.Handled = true;
+    }
+
+    private void Window_TextInput(object sender, TextCompositionEventArgs e)
+    {
+        if (_editingFrame is null || string.IsNullOrEmpty(e.Text) || e.Text.Any(char.IsControl))
+        {
+            return;
+        }
+
+        var story = _publication.Stories[_editingFrame.StoryId];
+        _caretPosition = StoryEditor.InsertText(story, _caretPosition, e.Text);
+        e.Handled = true;
+    }
+
+    private static CaretPosition MoveCaretLeft(Story story, CaretPosition caret)
+    {
+        if (caret.CharOffset > 0)
+        {
+            return caret with { CharOffset = caret.CharOffset - 1 };
+        }
+        if (caret.ParagraphIndex == 0)
+        {
+            return caret;
+        }
+        var previous = story.Paragraphs[caret.ParagraphIndex - 1];
+        return new CaretPosition(caret.ParagraphIndex - 1, previous.PlainText.Length);
+    }
+
+    private static CaretPosition MoveCaretRight(Story story, CaretPosition caret)
+    {
+        var paragraph = story.Paragraphs[caret.ParagraphIndex];
+        if (caret.CharOffset < paragraph.PlainText.Length)
+        {
+            return caret with { CharOffset = caret.CharOffset + 1 };
+        }
+        if (caret.ParagraphIndex + 1 >= story.Paragraphs.Count)
+        {
+            return caret;
+        }
+        return new CaretPosition(caret.ParagraphIndex + 1, 0);
+    }
+
+    /// <summary>Blinking caret for the frame currently being edited, in page-point space.</summary>
+    private void DrawTextCaret(SKCanvas canvas, TextFrame frame, float scale)
+    {
+        if ((DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 500) % 2 != 0)
+        {
+            return;
+        }
+
+        var story = _publication.Stories[frame.StoryId];
+        var layout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
+        var (x, top, height) = TextHitTester.GetCaretPoint(layout, _caretPosition);
+
+        using var paint = new SKPaint { Color = SKColors.Black, StrokeWidth = 1f / scale, IsAntialias = true };
+        canvas.DrawLine(
+            (float)(frame.X + x), (float)(frame.Y + top),
+            (float)(frame.X + x), (float)(frame.Y + top + height),
+            paint);
     }
 
     private void ExportPdfButton_Click(object sender, RoutedEventArgs e)

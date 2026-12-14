@@ -11,11 +11,14 @@ namespace Pagewright.Layout;
 /// section 9 spike 2): line breaking, HarfBuzz shaping, paragraph alignment, line/paragraph
 /// spacing, indents, multi-column flow, overflow detection, and shrink-to-fit autofit.
 ///
+/// Each <see cref="GlyphRun"/> is stamped with the paragraph and character range it came from, so
+/// <see cref="TextHitTester"/> can map a click point to a caret position and back without this
+/// engine needing to know anything about editing itself.
+///
 /// Deliberately out of scope for this first pass (see PROGRESS.md): flowing overflow into a
 /// linked next frame (the caller gets a clean "it didn't all fit" signal and could re-run this
 /// for the next frame in the chain, but nothing here follows <see cref="TextFrame.NextFrameId"/>
-/// itself), tabs beyond a fixed stop interval, bullets/numbering, drop caps, and caret/selection/
-/// hit-testing. Those are phase 1/2/3 editor features built on top of this, not spike-level risk.
+/// itself), tabs beyond a fixed stop interval, bullets/numbering, and drop caps.
 /// </summary>
 public sealed class FrameLayoutEngine
 {
@@ -60,10 +63,11 @@ public sealed class FrameLayoutEngine
         var column = 0;
         var y = 0.0;
 
-        foreach (var paragraph in story.Paragraphs)
+        for (var paragraphIndex = 0; paragraphIndex < story.Paragraphs.Count; paragraphIndex++)
         {
+            var paragraph = story.Paragraphs[paragraphIndex];
             var pStyle = ResolveParagraphStyle(paragraph, styleSheet);
-            var tokens = Tokenize(paragraph, pStyle, fontScheme, fontScale, substitutions);
+            var tokens = Tokenize(paragraph, pStyle, fontScheme, fontScale, substitutions, paragraphIndex);
 
             y += pStyle.SpaceBeforePt ?? 0.0;
 
@@ -212,6 +216,9 @@ public sealed class FrameLayoutEngine
         public required SKPoint[] Positions;
         public required float Width;
         public required bool IsSpace;
+        public required int ParagraphIndex;
+        public required int CharStart;
+        public required int CharLength;
 
         public GlyphRun ToGlyphRun(float penX) => new()
         {
@@ -223,6 +230,9 @@ public sealed class FrameLayoutEngine
             Positions = Positions,
             Width = Width,
             PenX = penX,
+            ParagraphIndex = ParagraphIndex,
+            CharStart = CharStart,
+            CharLength = CharLength,
         };
     }
 
@@ -239,7 +249,7 @@ public sealed class FrameLayoutEngine
         public bool HasTrailingSpace => Atoms.Count > 0 && Atoms[^1].IsSpace;
     }
 
-    private List<Token> Tokenize(Paragraph paragraph, ParagraphStyle pStyle, FontScheme? fontScheme, double fontScale, HashSet<(string, string)> substitutions)
+    private List<Token> Tokenize(Paragraph paragraph, ParagraphStyle pStyle, FontScheme? fontScheme, double fontScale, HashSet<(string, string)> substitutions, int paragraphIndex)
     {
         var tokens = new List<Token>();
         if (paragraph.Runs.Count == 0)
@@ -290,7 +300,7 @@ public sealed class FrameLayoutEngine
                 var sliceText = text[cursor..sliceEnd];
                 if (sliceText.Length > 0)
                 {
-                    atoms.Add(ShapeAtom(sliceText, run, pStyle, fontScheme, fontScale, substitutions));
+                    atoms.Add(ShapeAtom(sliceText, run, pStyle, fontScheme, fontScale, substitutions, paragraphIndex, cursor));
                 }
                 cursor = sliceEnd;
             }
@@ -312,7 +322,7 @@ public sealed class FrameLayoutEngine
         return tokens;
     }
 
-    private Atom ShapeAtom(string text, Run run, ParagraphStyle pStyle, FontScheme? fontScheme, double fontScale, HashSet<(string, string)> substitutions)
+    private Atom ShapeAtom(string text, Run run, ParagraphStyle pStyle, FontScheme? fontScheme, double fontScale, HashSet<(string, string)> substitutions, int paragraphIndex, int charStart)
     {
         var defaults = pStyle.DefaultCharacterStyle;
         var overrides = run.Overrides;
@@ -348,6 +358,9 @@ public sealed class FrameLayoutEngine
                 Positions = Array.Empty<SKPoint>(),
                 Width = text == "\t" ? (float)TabStopPt : 0f,
                 IsSpace = true,
+                ParagraphIndex = paragraphIndex,
+                CharStart = charStart,
+                CharLength = text.Length,
             };
         }
 
@@ -365,6 +378,9 @@ public sealed class FrameLayoutEngine
             Positions = shaped.Points,
             Width = shaped.Width,
             IsSpace = text == " ",
+            ParagraphIndex = paragraphIndex,
+            CharStart = charStart,
+            CharLength = text.Length,
         };
     }
 

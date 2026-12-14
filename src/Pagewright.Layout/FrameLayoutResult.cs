@@ -25,6 +25,18 @@ public sealed class GlyphRun
 
     /// <summary>X offset of this run's origin from the line's left edge, in points.</summary>
     public required float PenX { get; init; }
+
+    /// <summary>
+    /// Which paragraph this glyph run's text came from, and its character range within that
+    /// paragraph's <see cref="Core.Model.Paragraph.PlainText"/> — not stamped for rendering, only for
+    /// caret placement and hit-testing (<see cref="TextHitTester"/>). Assumes one glyph per character
+    /// (true for ordinary Latin text; diverges only for true multi-character ligatures, which this
+    /// app's default fonts and HarfBuzz feature set don't normally produce).
+    /// </summary>
+    public required int ParagraphIndex { get; init; }
+
+    public required int CharStart { get; init; }
+    public required int CharLength { get; init; }
 }
 
 /// <summary>One laid-out line, in frame-local points (origin at the frame's own top-left corner).</summary>

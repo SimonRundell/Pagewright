@@ -1,4 +1,5 @@
 using Pagewright.Core.Commands;
+using Pagewright.Core.Editing;
 using Pagewright.Core.Model;
 using Xunit;
 
@@ -71,5 +72,26 @@ public class CommandManagerTests
 
         manager.Undo();
         Assert.Equal(3, frame.ZOrder);
+    }
+
+    [Fact]
+    public void SetStoryTextCommand_UndoRestoresOriginalParagraphText()
+    {
+        var story = new Story();
+        story.Paragraphs.Add(new Paragraph { Runs = { new Run { Text = "Hello" } } });
+        var before = StoryEditor.CloneParagraphs(story.Paragraphs);
+
+        story.Paragraphs[0].Runs[0].Text = "Hello world";
+        var after = StoryEditor.CloneParagraphs(story.Paragraphs);
+
+        var manager = new CommandManager();
+        manager.Execute(new SetStoryTextCommand(story, before, after));
+        Assert.Equal("Hello world", story.Paragraphs[0].PlainText);
+
+        manager.Undo();
+        Assert.Equal("Hello", story.Paragraphs[0].PlainText);
+
+        manager.Redo();
+        Assert.Equal("Hello world", story.Paragraphs[0].PlainText);
     }
 }

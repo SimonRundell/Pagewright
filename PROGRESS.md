@@ -2,6 +2,77 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — In-place text editing
+
+Next phase 2 area, your pick over page management/picture frames/rulers/master pages. Double-click a
+text frame and type into it directly, on top of `FrameLayoutEngine`'s existing shaping/layout rather
+than a separate text-editing engine.
+
+**`FrameLayoutEngine`/`GlyphRun`**: each glyph run is now stamped with which paragraph it came from
+and its character range within that paragraph's plain text (`ParagraphIndex`, `CharStart`,
+`CharLength`) — not used for rendering, only so an editing layer can map a click point to a character
+offset and back. Assumes one glyph per character (true for ordinary Latin text; a genuine ligature
+would throw the x-position off slightly) — a known, accepted limit, not a silent bug, and not worth
+plumbing HarfBuzz's real cluster indices through for a first pass.
+
+**New `Pagewright.Core.Editing`**: `CaretPosition` (paragraph index + character offset into that
+paragraph's plain text) and `StoryEditor` — pure insert/delete/paragraph-split operations on a
+`Story`'s existing `Paragraph`/`Run` objects, mutated in place for live typing feedback. A typed
+character always inherits the character style of the run it lands in; there's no way yet to start a
+differently-formatted run mid-paragraph by typing (DESIGN.md's character-formatting UI is separate,
+not started). Covered by 8 new `StoryEditorTests`.
+
+**New `Pagewright.Layout.TextHitTester`**: maps a frame-local point to a `CaretPosition` (click-to-
+place-caret) and back (caret-to-screen-position, for drawing it), using the stamps above. Covered by
+4 new tests against a hand-built layout, independent of real font shaping.
+
+**New `Pagewright.Core.Commands.SetStoryTextCommand`**: replaces a story's paragraphs wholesale from a
+snapshot. One command per edit *session*, not per keystroke — `MainWindow` captures the "before"
+snapshot when editing starts and the "after" snapshot when it ends (click away, Escape, or switching
+pages), so a whole typing session undoes as one Ctrl+Z. Same revert-then-commit pattern as frame move/
+resize. Covered by a new `CommandManagerTests` case.
+
+**`MainWindow`**: double-click a text frame to enter edit mode (a single click elsewhere, or Escape,
+commits and exits). While editing: typing inserts at the caret (`TextInput`, not `KeyDown`, so shifted/
+composed characters work correctly), Backspace/Delete remove a character (merging into the
+previous/next paragraph at a paragraph boundary), Enter splits the paragraph, Left/Right move the
+caret (crossing paragraph boundaries at the ends), and a blinking caret is drawn from
+`TextHitTester.GetCaretPoint`. Ctrl+Z/Ctrl+Y are deliberately inert while editing, rather than
+confusingly undoing something from before the edit session started.
+
+### Not done yet
+
+- **Up/Down arrow keys, Home/End** — need a "preferred X column" and visual-line lookups this entry
+  didn't build. Left/Right and click-to-place-caret cover the common case for the short text frames
+  this app mostly deals with (headings, labels); longer prose editing will want these.
+- **Selecting a text range** (shift-click/shift-arrow, drag-to-select, cut/copy/paste of a selection,
+  Delete removing more than one character at once) — entirely separate from the single-caret editing
+  built here.
+- **Character formatting UI** (bold/italic/font/size while editing) — the model already supports
+  per-run overrides; nothing in the UI sets them yet.
+- Multi-byte ligature glyph/character offset mismatch, as noted above.
+
+### Verification
+
+Build clean, 32/32 tests (19 existing + 13 new: 8 `StoryEditorTests`, 4 `TextHitTesterTests`, 1
+`SetStoryTextCommand` case). Didn't get a clean live double-click-to-edit screenshot myself this
+entry — my one attempt landed on a *rotated* shape on the sample 200-object page instead of the
+heading text, because hit-testing (already, from the earlier selection entry) uses a frame's
+*unrotated* bounding box, which for a rotated shape can extend into space the shape doesn't visually
+occupy. Not a new bug — the same documented rotation-hit-test limit from the selection entry — just an
+unlucky spot on a page with lots of overlap potential. Given that, and that simulating sustained
+typing carries the same concurrent-desktop-collision risk already flagged for drag input in an earlier
+entry, this one is **entirely unverified live** — worth a proper check next time you're in the app:
+double-click into a text frame (one of the real `.pub` test documents, away from overlapping shapes,
+is a safer target than the sample page), type, Backspace, Enter, Left/Right, click away, Ctrl+Z.
+
+### Next steps
+
+1. Pick the next phase 2 area: page management, picture frame editing, rulers/guides, or master
+   pages — or round out text editing with range selection / Up-Down-Home-End first.
+2. Lower priority, unchanged: hyphenation/mid-word breaking, tabs beyond a fixed 36pt stop,
+   bullets/numbering, drop caps, the font-substitution `.config.json` user-editable table.
+
 ## 2026-12-14 (continued) — Round out selection: delete, multi-select, z-order
 
 Picked up the "Not done yet" list from the previous entry. Added the three items you chose to round
