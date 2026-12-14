@@ -86,6 +86,8 @@ public partial class MainWindow : Window
 
     private const double HandleScreenPx = 8;
     private const double MinFrameSizePt = 4;
+    private const double RotateHandleScreenPx = 24;
+    private double _dragStartRotationDegrees;
 
     private int _framesThisSecond;
     private DateTime _fpsWindowStart = DateTime.UtcNow;
@@ -96,6 +98,7 @@ public partial class MainWindow : Window
         Move,
         Marquee,
         Guide,
+        Rotate,
         ResizeTopLeft,
         ResizeTop,
         ResizeTopRight,
@@ -792,10 +795,28 @@ public partial class MainWindow : Window
         if (additive)
         {
             // Shift/Ctrl-click toggles membership only — it never starts a drag on the same click,
-            // so adding a frame to the selection doesn't also yank it sideways.
-            if (hit is not null && !_selectedFrames.Remove(hit))
+            // so adding a frame to the selection doesn't also yank it sideways. A grouped frame toggles
+            // its whole group at once, same as a plain click does below.
+            if (hit is not null)
             {
-                _selectedFrames.Add(hit);
+                var group = ExpandGroup(hit);
+                if (group.All(_selectedFrames.Contains))
+                {
+                    foreach (var frame in group)
+                    {
+                        _selectedFrames.Remove(frame);
+                    }
+                }
+                else
+                {
+                    foreach (var frame in group)
+                    {
+                        if (!_selectedFrames.Contains(frame))
+                        {
+                            _selectedFrames.Add(frame);
+                        }
+                    }
+                }
             }
             return;
         }
@@ -812,15 +833,23 @@ public partial class MainWindow : Window
             return;
         }
 
-        if (!_selectedFrames.Contains(hit))
+        // A grouped frame selects (and later moves) as its whole group, not just the one clicked —
+        // that's the entire point of grouping: you can always get the whole thing back by clicking any
+        // one member of it, same as Publisher itself.
+        var hitGroup = ExpandGroup(hit);
+        if (!hitGroup.All(_selectedFrames.Contains) || _selectedFrames.Count != hitGroup.Count)
         {
             _selectedFrames.Clear();
-            _selectedFrames.Add(hit);
+            _selectedFrames.AddRange(hitGroup);
         }
 
         BeginDrag(DragMode.Move, point);
         SkCanvas.CaptureMouse();
     }
+
+    /// <summary>Every frame sharing <paramref name="frame"/>'s <see cref="Frame.GroupId"/>, or just <paramref name="frame"/> itself if it isn't grouped — the unit a click, a move, or Align/Distribute should treat as one thing.</summary>
+    private List<Frame> ExpandGroup(Frame frame) =>
+        frame.GroupId is { } groupId ? CurrentFrames.Where(f => f.GroupId == groupId).ToList() : [frame];
 
     private void SkCanvas_MouseMove(object sender, MouseEventArgs e)
     {
@@ -902,6 +931,21 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_dragMode == DragMode.Rotate)
+        {
+            var frame = _selectedFrames[0];
+            var finalDegrees = frame.RotationDegrees;
+            frame.RotationDegrees = _dragStartRotationDegrees;
+
+            if (Math.Abs(finalDegrees - _dragStartRotationDegrees) > 0.01)
+            {
+                _commandManager.Execute(new SetFrameRotationCommand(frame, _dragStartRotationDegrees, finalDegrees));
+            }
+
+            _dragMode = DragMode.None;
+            return;
+        }
+
         if (_cropDragStartRect is not null && _selectedFrames[0] is PictureFrame croppedPicture)
         {
             var afterCrop = croppedPicture.CropRectangle;
@@ -962,6 +1006,15 @@ public partial class MainWindow : Window
             _dragStartBoundsByFrame[frame] = (frame.X, frame.Y, frame.X + frame.Width, frame.Y + frame.Height);
         }
 
+        // Rotate, like resize, only ever reaches here with exactly one selected frame — rotating a
+        // whole group together is a separate, harder feature (it would need repositioning every
+        // member around the group's shared centre, not just spinning each one in place), left for
+        // later rather than half-built here.
+        if (mode == DragMode.Rotate)
+        {
+            _dragStartRotationDegrees = _selectedFrames[0].RotationDegrees;
+        }
+
         _cropDragStartRect = null;
         _cropDragBeforeRectangle = null;
         if (_cropMode && mode != DragMode.Move && _selectedFrames is [PictureFrame picture])
@@ -978,6 +1031,32 @@ public partial class MainWindow : Window
 
     private void ApplyDrag(SKPoint current)
     {
+        if (_dragMode == DragMode.Rotate)
+        {
+            var frame = _selectedFrames[0];
+            var (rotateLeft, rotateTop, rotateRight, rotateBottom) = _dragStartBoundsByFrame[frame];
+            var centerX = (rotateLeft + rotateRight) / 2;
+            var centerY = (rotateTop + rotateBottom) / 2;
+
+            // Angle of the mouse from the frame's centre, measured clockwise from "straight up" (0°)
+            // to match where the rotate handle itself sits at rest.
+            var angleDeg = Math.Atan2(current.X - centerX, centerY - current.Y) * 180 / Math.PI;
+            if (angleDeg < 0)
+            {
+                angleDeg += 360;
+            }
+
+            // Hold Shift to snap to 15° increments — the common case (square up a rotated frame, or
+            // land exactly on 45°/90°) is fiddly to hit by hand otherwise.
+            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0)
+            {
+                angleDeg = Math.Round(angleDeg / 15) * 15 % 360;
+            }
+
+            frame.RotationDegrees = angleDeg;
+            return;
+        }
+
         if (_dragMode == DragMode.Move)
         {
             var dx = current.X - _dragStartPagePoint.X;
@@ -1006,6 +1085,16 @@ public partial class MainWindow : Window
         // Resize: only ever reaches here with exactly one selected frame (enforced at mouse-down).
         var resizeFrame = _selectedFrames[0];
         var (l, t, r, b) = _dragStartBoundsByFrame[resizeFrame];
+
+        // A rotated frame's handles are rotated too (DrawSelectionOverlay draws them that way) — undo
+        // that rotation on the mouse point first, about the same centre the drag started from (the
+        // angle itself can't change mid-resize; Rotate and Resize are separate, mutually exclusive
+        // drag modes), so the rest of this method can keep comparing against the frame's plain,
+        // unrotated edges exactly as it did before rotation existed.
+        if (resizeFrame.RotationDegrees != 0)
+        {
+            current = RotatePointAroundCenter(current, (float)((l + r) / 2), (float)((t + b) / 2), -resizeFrame.RotationDegrees);
+        }
 
         // Anchor-based resize: the edge(s) not attached to the dragged handle stay exactly where
         // they started, and the dragged edge(s) follow the mouse directly (not a delta) — Min/Max
@@ -1149,9 +1238,20 @@ public partial class MainWindow : Window
         {
             var intersects = frame.X < maxX && frame.X + frame.Width > minX &&
                               frame.Y < maxY && frame.Y + frame.Height > minY;
-            if (intersects)
+            if (!intersects)
             {
-                _selectedFrames.Add(frame);
+                continue;
+            }
+
+            // Touching one member of a group through the marquee brings in the whole group, same as a
+            // direct click would — a marquee that happened to clip just one member shouldn't split it
+            // off from the rest.
+            foreach (var frame2 in ExpandGroup(frame))
+            {
+                if (!_selectedFrames.Contains(frame2))
+                {
+                    _selectedFrames.Add(frame2);
+                }
             }
         }
     }
@@ -1196,9 +1296,40 @@ public partial class MainWindow : Window
         return CurrentFrames.OrderByDescending(f => f.ZOrder).FirstOrDefault(frame => IsInsideFrame(frame, point));
     }
 
-    private static bool IsInsideFrame(Frame frame, SKPoint point) =>
-        point.X >= frame.X && point.X <= frame.X + frame.Width &&
-        point.Y >= frame.Y && point.Y <= frame.Y + frame.Height;
+    private static bool IsInsideFrame(Frame frame, SKPoint point)
+    {
+        var local = ToFrameLocalPoint(frame, point);
+        return local.X >= frame.X && local.X <= frame.X + frame.Width &&
+               local.Y >= frame.Y && local.Y <= frame.Y + frame.Height;
+    }
+
+    /// <summary>
+    /// Converts a page-space point into the frame's own unrotated space, by rotating it the opposite
+    /// way around the frame's centre — lets every other piece of hit-testing/drag math (written before
+    /// rotation existed, comparing against a frame's plain X/Y/Width/Height) keep working unchanged for
+    /// a rotated frame too, instead of each needing to learn about <see cref="Frame.RotationDegrees"/>.
+    /// </summary>
+    private static SKPoint ToFrameLocalPoint(Frame frame, SKPoint point)
+    {
+        var centerX = (float)(frame.X + frame.Width / 2);
+        var centerY = (float)(frame.Y + frame.Height / 2);
+        return RotatePointAroundCenter(point, centerX, centerY, -frame.RotationDegrees);
+    }
+
+    private static SKPoint RotatePointAroundCenter(SKPoint point, float centerX, float centerY, double degrees)
+    {
+        if (degrees == 0)
+        {
+            return point;
+        }
+
+        var angleRad = degrees * Math.PI / 180;
+        var cos = (float)Math.Cos(angleRad);
+        var sin = (float)Math.Sin(angleRad);
+        var dx = point.X - centerX;
+        var dy = point.Y - centerY;
+        return new SKPoint(centerX + dx * cos - dy * sin, centerY + dx * sin + dy * cos);
+    }
 
     /// <summary>Finds a guide within a few screen pixels of the click, if any — checked before frame hit-testing, since a thin guide line is easy to miss if frames always took priority.</summary>
     private Guide? HitTestGuide(SKPoint point)
@@ -1229,10 +1360,24 @@ public partial class MainWindow : Window
             return DragMode.None;
         }
 
+        var local = ToFrameLocalPoint(frame, point);
         var tolerance = HandleScreenPx / scale;
+
+        // Not while actively cropping that frame — the 8 handles are already repurposed to drag the
+        // crop window there, and a rotate-while-cropping gesture isn't a thing Publisher itself does.
+        if (!_cropMode)
+        {
+            var rotateHandleX = (frame.X + frame.X + frame.Width) / 2;
+            var rotateHandleY = frame.Y - RotateHandleScreenPx / scale;
+            if (Math.Abs(local.X - rotateHandleX) <= tolerance && Math.Abs(local.Y - rotateHandleY) <= tolerance)
+            {
+                return DragMode.Rotate;
+            }
+        }
+
         foreach (var (mode, hx, hy) in GetHandles(frame.X, frame.Y, frame.X + frame.Width, frame.Y + frame.Height))
         {
-            if (Math.Abs(point.X - hx) <= tolerance && Math.Abs(point.Y - hy) <= tolerance)
+            if (Math.Abs(local.X - hx) <= tolerance && Math.Abs(local.Y - hy) <= tolerance)
             {
                 return mode;
             }
@@ -1258,9 +1403,21 @@ public partial class MainWindow : Window
         ];
     }
 
-    /// <summary>Draws the dashed selection outline, plus the 8 resize handles when <paramref name="drawHandles"/> (only for a single-frame selection), in page-point space so they stay the same screen size regardless of page size or window zoom.</summary>
+    /// <summary>
+    /// Draws the dashed selection outline, plus the 8 resize handles and a rotate handle when
+    /// <paramref name="drawHandles"/> (only for a single-frame selection), in page-point space so they
+    /// stay the same screen size regardless of page size or window zoom. Wrapped in the same
+    /// rotate-about-centre canvas transform <see cref="Pagewright.Render.PageRenderer"/> uses to draw
+    /// the frame itself, so the overlay visually tracks a rotated frame instead of sitting where the
+    /// frame would be at 0°.
+    /// </summary>
     private void DrawSelectionOverlay(SKCanvas canvas, Frame frame, float scale, bool drawHandles, bool cropHighlight = false)
     {
+        canvas.Save();
+        var centerX = (float)(frame.X + frame.Width / 2);
+        var centerY = (float)(frame.Y + frame.Height / 2);
+        canvas.RotateDegrees((float)frame.RotationDegrees, centerX, centerY);
+
         var left = frame.X;
         var top = frame.Y;
         var right = frame.X + frame.Width;
@@ -1278,6 +1435,7 @@ public partial class MainWindow : Window
 
         if (!drawHandles)
         {
+            canvas.Restore();
             return;
         }
 
@@ -1291,6 +1449,18 @@ public partial class MainWindow : Window
             canvas.DrawRect(handleRect, handleFill);
             canvas.DrawRect(handleRect, handleStroke);
         }
+
+        if (!cropHighlight)
+        {
+            var midX = (left + right) / 2;
+            var rotateHandleY = top - RotateHandleScreenPx / scale;
+            var rotateRadius = handleSize / 2;
+            canvas.DrawLine((float)midX, (float)top, (float)midX, (float)rotateHandleY, handleStroke);
+            canvas.DrawCircle((float)midX, (float)rotateHandleY, (float)rotateRadius, handleFill);
+            canvas.DrawCircle((float)midX, (float)rotateHandleY, (float)rotateRadius, handleStroke);
+        }
+
+        canvas.Restore();
     }
 
     /// <summary>Semi-transparent fill + dashed border for the in-progress marquee-select rectangle.</summary>
@@ -1589,6 +1759,176 @@ public partial class MainWindow : Window
         }
 
         ExecuteAsOne(commands, toFront ? "Bring to front" : "Send to back");
+    }
+
+    // --- rotate, group, align, distribute (DESIGN.md section 9 phase 2's selection bullet) --------
+
+    private void RotateClockwiseMenuItem_Click(object sender, RoutedEventArgs e) => RotateBy(90);
+
+    private void RotateCounterclockwiseMenuItem_Click(object sender, RoutedEventArgs e) => RotateBy(-90);
+
+    /// <summary>A quick step-rotate alternative to dragging the rotate handle — single-frame only, same as the handle itself.</summary>
+    private void RotateBy(double delta)
+    {
+        if (_selectedFrames is not [var frame])
+        {
+            StatusText.Text = "Select a single frame first.";
+            return;
+        }
+
+        var before = frame.RotationDegrees;
+        var after = (before + delta) % 360;
+        if (after < 0)
+        {
+            after += 360;
+        }
+
+        _commandManager.Execute(new SetFrameRotationCommand(frame, before, after));
+    }
+
+    private void GroupMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedFrames.Count < 2)
+        {
+            StatusText.Text = "Select two or more frames first.";
+            return;
+        }
+
+        var groupId = Guid.NewGuid();
+        var commands = _selectedFrames.Select(frame => (ICommand)new SetFrameGroupCommand(frame, groupId)).ToList();
+        ExecuteAsOne(commands, "Group");
+    }
+
+    private void UngroupMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        var grouped = _selectedFrames.Where(f => f.GroupId is not null).ToList();
+        if (grouped.Count == 0)
+        {
+            StatusText.Text = "Select a grouped frame first.";
+            return;
+        }
+
+        var commands = grouped.Select(frame => (ICommand)new SetFrameGroupCommand(frame, null)).ToList();
+        ExecuteAsOne(commands, "Ungroup");
+    }
+
+    private enum AlignEdge { Left, CenterHorizontal, Right, Top, CenterVertical, Bottom }
+
+    private void AlignLeftMenuItem_Click(object sender, RoutedEventArgs e) => AlignSelection(AlignEdge.Left);
+    private void AlignCenterHorizontalMenuItem_Click(object sender, RoutedEventArgs e) => AlignSelection(AlignEdge.CenterHorizontal);
+    private void AlignRightMenuItem_Click(object sender, RoutedEventArgs e) => AlignSelection(AlignEdge.Right);
+    private void AlignTopMenuItem_Click(object sender, RoutedEventArgs e) => AlignSelection(AlignEdge.Top);
+    private void AlignMiddleMenuItem_Click(object sender, RoutedEventArgs e) => AlignSelection(AlignEdge.CenterVertical);
+    private void AlignBottomMenuItem_Click(object sender, RoutedEventArgs e) => AlignSelection(AlignEdge.Bottom);
+
+    /// <summary>
+    /// Every distinct group among the selected frames, plus every ungrouped frame on its own — the set
+    /// of things Align/Distribute should each treat as one unit, so aligning a selection that includes
+    /// a group slides the group as a whole rather than collapsing its members on top of each other.
+    /// </summary>
+    private List<List<Frame>> AlignableUnits() =>
+        _selectedFrames
+            .GroupBy(f => f.GroupId)
+            .SelectMany(g => g.Key is null ? g.Select(f => new List<Frame> { f }) : [g.ToList()])
+            .ToList();
+
+    private void AlignSelection(AlignEdge edge)
+    {
+        if (_selectedFrames.Count < 2)
+        {
+            StatusText.Text = "Select two or more frames first.";
+            return;
+        }
+
+        var units = AlignableUnits();
+        if (units.Count < 2)
+        {
+            StatusText.Text = "Select frames from more than one group.";
+            return;
+        }
+
+        var overallLeft = _selectedFrames.Min(f => f.X);
+        var overallTop = _selectedFrames.Min(f => f.Y);
+        var overallRight = _selectedFrames.Max(f => f.X + f.Width);
+        var overallBottom = _selectedFrames.Max(f => f.Y + f.Height);
+
+        var commands = new List<ICommand>();
+        foreach (var unit in units)
+        {
+            var unitLeft = unit.Min(f => f.X);
+            var unitTop = unit.Min(f => f.Y);
+            var unitRight = unit.Max(f => f.X + f.Width);
+            var unitBottom = unit.Max(f => f.Y + f.Height);
+
+            double dx = 0, dy = 0;
+            switch (edge)
+            {
+                case AlignEdge.Left: dx = overallLeft - unitLeft; break;
+                case AlignEdge.Right: dx = overallRight - unitRight; break;
+                case AlignEdge.CenterHorizontal: dx = (overallLeft + overallRight) / 2 - (unitLeft + unitRight) / 2; break;
+                case AlignEdge.Top: dy = overallTop - unitTop; break;
+                case AlignEdge.Bottom: dy = overallBottom - unitBottom; break;
+                case AlignEdge.CenterVertical: dy = (overallTop + overallBottom) / 2 - (unitTop + unitBottom) / 2; break;
+            }
+
+            if (Math.Abs(dx) < 0.01 && Math.Abs(dy) < 0.01)
+            {
+                continue;
+            }
+
+            foreach (var frame in unit)
+            {
+                commands.Add(new SetFrameBoundsCommand(frame, frame.X + dx, frame.Y + dy, frame.Width, frame.Height, "Align"));
+            }
+        }
+
+        ExecuteAsOne(commands, "Align");
+    }
+
+    private void DistributeHorizontallyMenuItem_Click(object sender, RoutedEventArgs e) => DistributeSelection(horizontal: true);
+
+    private void DistributeVerticallyMenuItem_Click(object sender, RoutedEventArgs e) => DistributeSelection(horizontal: false);
+
+    /// <summary>Spaces the selected units evenly between the two extreme ones, which stay put — the common "equal gaps" meaning of distribute, not equal centre-to-centre spacing.</summary>
+    private void DistributeSelection(bool horizontal)
+    {
+        var units = AlignableUnits();
+        if (units.Count < 3)
+        {
+            StatusText.Text = "Select three or more frames (or groups) first.";
+            return;
+        }
+
+        var ordered = units
+            .Select(unit => (
+                Unit: unit,
+                Low: horizontal ? unit.Min(f => f.X) : unit.Min(f => f.Y),
+                High: horizontal ? unit.Max(f => f.X + f.Width) : unit.Max(f => f.Y + f.Height)))
+            .OrderBy(u => (u.Low + u.High) / 2)
+            .ToList();
+
+        var span = ordered[^1].High - ordered[0].Low;
+        var totalSize = ordered.Sum(u => u.High - u.Low);
+        var gap = (span - totalSize) / (ordered.Count - 1);
+
+        var commands = new List<ICommand>();
+        var cursor = ordered[0].Low;
+        foreach (var (unit, low, high) in ordered)
+        {
+            var delta = cursor - low;
+            if (Math.Abs(delta) > 0.01)
+            {
+                foreach (var frame in unit)
+                {
+                    commands.Add(horizontal
+                        ? new SetFrameBoundsCommand(frame, frame.X + delta, frame.Y, frame.Width, frame.Height, "Distribute")
+                        : new SetFrameBoundsCommand(frame, frame.X, frame.Y + delta, frame.Width, frame.Height, "Distribute"));
+                }
+            }
+            cursor += (high - low) + gap;
+        }
+
+        ExecuteAsOne(commands, "Distribute");
     }
 
     // --- picture frame editing (DESIGN.md section 9 phase 2) --------------------------------------

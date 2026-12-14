@@ -45,6 +45,26 @@
             <MenuItem Header="_Arrange">
                 <MenuItem Header="Bring to Front" Click="BringToFrontButton_Click" />
                 <MenuItem Header="Send to Back" Click="SendToBackButton_Click" />
+                <Separator />
+                <MenuItem Header="Rotate 90° Clockwise" Click="RotateClockwiseMenuItem_Click" />
+                <MenuItem Header="Rotate 90° Counterclockwise" Click="RotateCounterclockwiseMenuItem_Click" />
+                <Separator />
+                <MenuItem Header="Group" Click="GroupMenuItem_Click" />
+                <MenuItem Header="Ungroup" Click="UngroupMenuItem_Click" />
+                <Separator />
+                <MenuItem Header="Align">
+                    <MenuItem Header="Left" Click="AlignLeftMenuItem_Click" />
+                    <MenuItem Header="Center Horizontally" Click="AlignCenterHorizontalMenuItem_Click" />
+                    <MenuItem Header="Right" Click="AlignRightMenuItem_Click" />
+                    <Separator />
+                    <MenuItem Header="Top" Click="AlignTopMenuItem_Click" />
+                    <MenuItem Header="Middle Vertically" Click="AlignMiddleMenuItem_Click" />
+                    <MenuItem Header="Bottom" Click="AlignBottomMenuItem_Click" />
+                </MenuItem>
+                <MenuItem Header="Distribute">
+                    <MenuItem Header="Horizontally" Click="DistributeHorizontallyMenuItem_Click" />
+                    <MenuItem Header="Vertically" Click="DistributeVerticallyMenuItem_Click" />
+                </MenuItem>
             </MenuItem>
             <MenuItem Header="_Page">
                 <MenuItem x:Name="AddPageMenuItem" Header="Add Page" Click="AddPageButton_Click" />

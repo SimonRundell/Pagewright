@@ -2,6 +2,76 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Finish the selection bullet: rotate, group, align, distribute
+
+Closes out DESIGN.md's phase 2 selection bullet (select/move/resize/z-order already existed; rotate,
+multi-select, group, align and distribute did not — multi-select was actually done earlier too, just
+not listed as finished). Your pick over shapes/lines editing and the smaller named gaps.
+
+**Rotate** reuses the exact drag machinery resize already had (`_dragStartBoundsByFrame`, revert-then-
+commit through one command) rather than a parallel mechanism: a new handle — a small circle above the
+top-centre resize handle, single-frame-only by the same construction as resize — computes the mouse's
+angle from the frame's centre (clockwise from straight up, matching `SKCanvas.RotateDegrees`'s own
+convention, which `PageRenderer` already uses to draw a rotated frame); Shift snaps to 15° steps.
+Arrange menu also gets quick 90°-step rotate commands as a non-drag alternative. New
+`SetFrameRotationCommand`, same shape as every other frame command.
+
+**This forced fixing the rotation hit-testing gap several earlier entries had flagged and deliberately
+left** ("deliberately ignores frame rotation for hit-testing and the selection overlay... rotate is
+explicitly a separate, not-yet-built item") — shipping rotate without it would mean rotating a frame
+and then being unable to click it again where it visually sits. `IsInsideFrame`/`HitTestHandle` now
+convert the click point into the frame's own unrotated space first (`ToFrameLocalPoint`, inverse of the
+same rotation `PageRenderer` applies), so every click/handle/resize-drag calculation downstream can
+keep comparing against a frame's plain X/Y/Width/Height exactly as before rotation existed, rather than
+each needing to learn about `RotationDegrees` individually. Resizing a rotated frame got the same
+treatment (the mouse point is un-rotated about the drag-start centre before the existing left/top/
+right/bottom math runs) — found while reasoning through the fix, not originally scoped, but shipping
+rotate+resize together without it would have left resize subtly broken on any frame you'd just rotated.
+The selection overlay itself is now drawn inside the same rotate transform the renderer uses, so the
+dashed outline and handles visually track a rotated frame instead of sitting where it would be at 0°.
+
+**Group** adds `Frame.GroupId`-aware selection: clicking, shift/ctrl-clicking, or marquee-touching any
+one member now selects (or toggles) every frame sharing its `GroupId`, and a selected group then moves
+together through the move-drag code that already existed for multi-select — no new move logic needed,
+it fell out of selection now including the whole group. New `SetFrameGroupCommand`, applied to every
+member via `CompositeCommand` for Group/Ungroup. Rotate and resize stay single-frame-only exactly like
+before, which now also means **a selected group shows neither handle** — rotating or resizing a whole
+group together is a separate, harder feature (repositioning every member around the group's shared
+centre, not just one frame in place), cut deliberately rather than half-built.
+
+**Align and Distribute** had to be group-aware from the start, not bolted on after — naively aligning
+every selected frame's edge to the same coordinate would collapse a selected group's members on top of
+each other. Both now partition the selection into "alignable units" first (`AlignableUnits`: each
+distinct `GroupId` is one unit treated by its combined bounding box, each ungrouped frame is its own
+unit), align/distribute the units, then move every frame within a unit by the same delta — so a lone
+multi-select of unrelated frames behaves exactly as expected, and a selected group slides as a block
+without its internal layout collapsing. Align offers the usual six (left/centre-h/right, top/middle-v/
+bottom) relative to the overall selection's bounding box; Distribute spaces three or more units with
+equal gaps between their edges (not equal centre-to-centre spacing, the more common meaning of
+"distribute"), keeping the two extreme units fixed. Both just reuse `SetFrameBoundsCommand` per frame —
+no new command type needed, since aligning/distributing is ultimately only ever an X or Y change.
+
+### Verification
+
+Build clean, 67/67 tests (3 new: rotation and group command undo/redo in `CommandManagerTests`). The
+rotation-math, hit-testing and align/distribute logic all live in `MainWindow.xaml.cs`, which — per
+this project's established testing approach — isn't practically unit-testable without a running WPF
+Dispatcher; reasoned through the rotation trigonometry by hand against `PageRenderer`'s own convention
+rather than guessing. **You confirmed live: all of it works** — the rotate handle (plain and
+Shift-held), the two 90°-step menu commands, resizing a frame after rotating it, selecting/moving a
+group by clicking one member, Group/Ungroup, Align and Distribute (including a mixed group-plus-loose-
+frames selection), and undo after each.
+
+### Next steps
+
+1. PageUp/PageDown still not implemented (tracked from an earlier entry).
+2. Known limits, lower priority, unchanged: empty paragraphs unreachable by mouse/Up-Down,
+   Ctrl+Left/Right word jump, plain-text-only clipboard, per-run (not uniform) Bold/Italic toggling,
+   drag-out-from-ruler guides, grid snap, margin/column guides, hyphenation/mid-word breaking, tabs
+   beyond a fixed 36pt stop, bullets/numbering, drop caps, the font-substitution `.config.json`
+   user-editable table, renaming a master page, inserting a page-number field mid-sentence, shapes/
+   lines editing (fill/outline/colour picker) — untouched so far, the model exists but no UI does.
+
 ## 2026-12-14 (continued) — Rebuild the toolbar as a menu bar + slim toolbar + context rows
 
 Not a DESIGN.md feature — a housekeeping pass you asked for after the previous entry's text-editing

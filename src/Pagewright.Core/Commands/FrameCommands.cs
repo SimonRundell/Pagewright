@@ -132,3 +132,49 @@ public sealed class SetFrameZOrderCommand : ICommand
 
     public void Undo() => _frame.ZOrder = _oldZOrder;
 }
+
+/// <summary>Changes a frame's rotation about its own centre, restoring the previous angle on undo.</summary>
+public sealed class SetFrameRotationCommand : ICommand
+{
+    private readonly Frame _frame;
+    private readonly double _oldDegrees;
+    private readonly double _newDegrees;
+
+    public string Description => "Rotate frame";
+
+    public SetFrameRotationCommand(Frame frame, double oldDegrees, double newDegrees)
+    {
+        _frame = frame;
+        _oldDegrees = oldDegrees;
+        _newDegrees = newDegrees;
+    }
+
+    public void Execute() => _frame.RotationDegrees = _newDegrees;
+
+    public void Undo() => _frame.RotationDegrees = _oldDegrees;
+}
+
+/// <summary>
+/// Sets or clears a frame's <see cref="Frame.GroupId"/>, restoring the previous value on undo. Group
+/// and Ungroup apply this to every selected frame at once via a <see cref="CompositeCommand"/>, same
+/// as every other multi-frame action.
+/// </summary>
+public sealed class SetFrameGroupCommand : ICommand
+{
+    private readonly Frame _frame;
+    private readonly Guid? _oldGroupId;
+    private readonly Guid? _newGroupId;
+
+    public string Description => "Group/ungroup frame";
+
+    public SetFrameGroupCommand(Frame frame, Guid? newGroupId)
+    {
+        _frame = frame;
+        _oldGroupId = frame.GroupId;
+        _newGroupId = newGroupId;
+    }
+
+    public void Execute() => _frame.GroupId = _newGroupId;
+
+    public void Undo() => _frame.GroupId = _oldGroupId;
+}

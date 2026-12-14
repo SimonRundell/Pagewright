@@ -75,6 +75,56 @@ public class CommandManagerTests
     }
 
     [Fact]
+    public void SetFrameRotationCommand_UndoRestoresPreviousAngle()
+    {
+        var frame = new ShapeFrame { RotationDegrees = 0 };
+        var manager = new CommandManager();
+
+        manager.Execute(new SetFrameRotationCommand(frame, 0, 45));
+        Assert.Equal(45, frame.RotationDegrees);
+
+        manager.Undo();
+        Assert.Equal(0, frame.RotationDegrees);
+
+        manager.Redo();
+        Assert.Equal(45, frame.RotationDegrees);
+    }
+
+    [Fact]
+    public void SetFrameGroupCommand_UndoRestoresPreviousGroupId()
+    {
+        var frame = new ShapeFrame();
+        var manager = new CommandManager();
+        var groupId = Guid.NewGuid();
+
+        manager.Execute(new SetFrameGroupCommand(frame, groupId));
+        Assert.Equal(groupId, frame.GroupId);
+
+        manager.Undo();
+        Assert.Null(frame.GroupId);
+    }
+
+    [Fact]
+    public void SetFrameGroupCommand_ComposedForUngroup_ClearsEveryFramesGroupIdTogether()
+    {
+        var groupId = Guid.NewGuid();
+        var frameA = new ShapeFrame { GroupId = groupId };
+        var frameB = new ShapeFrame { GroupId = groupId };
+        var manager = new CommandManager();
+
+        var ungroup = new CompositeCommand(
+            [new SetFrameGroupCommand(frameA, null), new SetFrameGroupCommand(frameB, null)],
+            "Ungroup");
+        manager.Execute(ungroup);
+        Assert.Null(frameA.GroupId);
+        Assert.Null(frameB.GroupId);
+
+        manager.Undo();
+        Assert.Equal(groupId, frameA.GroupId);
+        Assert.Equal(groupId, frameB.GroupId);
+    }
+
+    [Fact]
     public void SetStoryTextCommand_UndoRestoresOriginalParagraphText()
     {
         var story = new Story();
