@@ -2,6 +2,73 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (later) — Phase 0 spike 1: native bridge, against real corpus files — 7/7 parse
+
+You added 7 real `.pub`+`.pdf` pairs to `TestDocuments/` (newsletters/worksheets, mixed text and
+embedded images) and approved the MSYS2 approach flagged in the previous entry. Built on it immediately.
+
+**MSYS2 toolchain installed** (not part of the repo — a one-time machine setup, documented in
+`native/README.md` for anyone else setting this up): installed to `C:\msys64` via the official
+installer run non-interactively. Used the **`ucrt64`** environment (GCC + Universal CRT), not the
+legacy `mingw64` — turns out **libmspub isn't packaged for legacy `mingw64` at all**, only for
+`ucrt64`/`clang64`/`clangarm64`. `ucrt64` also happens to be the better fit anyway: UCRT is the
+same C runtime .NET itself uses on Windows, unlike old `msvcrt.dll`. Packages installed:
+`mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,libmspub,nlohmann-json}` (librevenge comes along as
+libmspub's dependency). A few individual package downloads failed once each with "self-signed
+certificate in certificate chain" from `mirror.msys2.org` — a TLS-inspecting proxy on this network
+rejecting some but not all mirrors in the pool; pacman's own mirror-skipping handled it and
+everything still installed. Flagging it only so it's not mistaken for a real problem if seen again.
+
+**`native/mspub-bridge` implemented and built**, per DESIGN.md section 6.1:
+- `bridge.h`/`bridge.cpp`: the exact C ABI the design doc specifies (`mspub_import`, `mspub_free`), wrapping `librevenge::RVNGStringStream` + `libmspub::MSPUBDocument::isSupported`/`parse` in a try/catch that turns any native exception into a status code + message rather than crashing the process.
+- `JsonRecordingDrawingInterface`: implements all ~40 pure virtual methods of `librevenge::RVNGDrawingInterface` by recording each call's name and a generic JSON conversion of its `RVNGPropertyList` (walking `Iter`, recursing into nested property-list-vectors). `insertText` is the one special case (it takes a plain string, not a property list). Binary data (embedded images) comes out already base64-encoded "for free," because `RVNGProperty::getStr()` on a binary property already returns that — matches section 6.1's "embedded images are emitted as base64 plus MIME type" with no extra code.
+- `CMakeLists.txt` + `cmake/CopyRuntimeDeps.cmake`: builds with Ninja via the `ucrt64` GCC, and a post-build step runs `ldd` on the fresh DLL and copies every non-OS runtime dependency next to it (`libmspub-0.1.dll`, `librevenge-0.0.dll`, `librevenge-stream-0.0.dll`, ICU × 3, zlib, and the MinGW runtime trio `libstdc++-6.dll`/`libgcc_s_seh-1.dll`/`libwinpthread-1.dll` — about 41 MB total, `libicudt78.dll`'s ICU data alone being 33 MB of it).
+  - **Gotcha resolved:** that copy step runs CMake's own `file(COPY ...)`, but `ldd` (an MSYS program) prints POSIX-style paths (`/ucrt64/bin/foo.dll`), which plain Win32 `file(COPY)` can't open directly. Fixed by translating `/ucrt64/...` → `C:\msys64\ucrt64\...` in the script before copying.
+
+**Managed side** (`Pagewright.Import.Pub`):
+- `NativeBridge` (internal): `[LibraryImport]` P/Invoke declarations for `mspub_import`/`mspub_free`, plus a `NativeLibrary.SetDllImportResolver` hook that finds `mspubbridge.dll` by walking up from the running app's folder looking for `native/mspub-bridge/build/bin` (overridable via `PAGEWRIGHT_NATIVE_BRIDGE_DIR`). **This is a dev-convenience hack, not a deployment story** — see "Not yet done."
+- `MspubBridge` (public): safe wrapper — marshals the byte array in, copies the native UTF-8 strings out, always frees the native memory (even on the exception/early-return paths), returns an `MspubImportResult` record instead of throwing for ordinary "this didn't parse" outcomes.
+- Required `<AllowUnsafeBlocks>true</AllowUnsafeBlocks>` in `Pagewright.Import.Pub.csproj` — `[LibraryImport]`'s source-generated marshalling needs it even though no code here uses `unsafe` directly.
+
+**`tools/CorpusRunner` implemented**: reads every `.pub` in `TestDocuments/` (or a directory passed as an argument), calls the bridge, and reports call counts + a JSON-size + top-5-op-frequency summary per file, writing a CSV. This is deliberately *not* the full fidelity-scoring tool section 9 describes for phase 1 (render-and-compare against the reference PDF) — that needs the managed mapper (section 6.2) and `Pagewright.Render` wired together, which doesn't exist yet. It's exactly what spike 1 asks for: "import every corpus file, dump command streams, count how many parse."
+
+### Result: **7/7 real `.pub` files parsed successfully.**
+
+```
+Data Storage Museum Activity.pub   — 19 calls,  324,663 JSON bytes (large embedded image)
+Grumpy Cat for Printing.pub        —  7 calls, 1,254,222 JSON bytes (almost entirely one big embedded image)
+Packets and Rules.pub              — 215 calls,  14,859 JSON bytes (text-heavy)
+Protocol Chain Reaction.pub        — 235 calls,  20,113 JSON bytes (text-heavy, multi-page)
+RAID Roleplay Cards.pub            — 121 calls,   9,640 JSON bytes
+Roadmap of the Internet.pub        — 225 calls,  21,722 JSON bytes (text-heavy, multi-page)
+Utilities Carousel Scenarios.pub   —  84 calls,   7,255 JSON bytes
+```
+
+Per DESIGN.md section 9's phase-0 decision gate ("if the spikes pass, continue"): **this spike
+passes.** All 7 files produced a usable command stream; nothing crashed; nothing came back
+unsupported. This is only evidence that libmspub-via-this-bridge *parses* these files, though —
+it says nothing yet about layout fidelity (spike 2, not started) or about how well the *mapping*
+from this flattened call stream to Pagewright's `Frame`/`Story` model will hold up (section 6.2,
+not started) — a call stream with calls doesn't guarantee a clean mapping, especially the
+two image-heavy files, which barely called into the drawing interface at all (7 and 19 calls) and
+might turn out to be "one big raster behind a text box" rather than anything with real structure
+to edit. Worth checking once the mapper exists.
+
+**Tests:** added `MspubBridgeTests` (2 new, 7 total passing) — imports every file in
+`TestDocuments/` and asserts success (skips cleanly if the folder's empty, so a fresh checkout
+without corpus files doesn't fail), plus a garbage-bytes-in test asserting the bridge fails
+cleanly (`UnsupportedFormat` status, non-empty error message) rather than crashing.
+
+**Docs added:** `native/README.md` (full build toolchain, prerequisites, the vcpkg-doesn't-have-it
+deviation, what's verified so far, licensing) and `THIRD-PARTY-NOTICES.md` (SkiaSharp, HarfBuzzSharp,
+libmspub, librevenge, nlohmann/json — licenses and how each is used).
+
+### Not yet done (updated)
+
+- **Managed mapper (section 6.2)** — turning the JSON command stream into a `Publication` (frames, stories, media). This is the next real piece of work and is substantial: grouping consecutive text calls into `TextFrame`+`Story`, mapping `drawGraphicObject` calls to `PictureFrame`+`MediaItem`, building an `ImportReport` for anything unmapped (WordArt, BorderArt, autofit, linked frames, tables — section 6.3), and resolving font names (section 8, still also not started).
+- **Deployment/packaging for the native DLL.** Right now `mspubbridge.dll` and friends are found by walking up the directory tree looking for the CMake build output — fine for developing inside this repo, useless for anything shipped to another machine. Needs a real step (post-build copy into `Pagewright.App`'s output, or an installer) before this goes anywhere else.
+- Text layout spike (section 9, spike 2) — still not started; still the other go/no-go gate, still recommended next or in parallel with the mapper above.
+
 ## 2026-12-14 — Solution scaffold, Core document model, Phase 0 spike 3 (WPF + Skia canvas, PDF, print)
 
 ### What's in place
