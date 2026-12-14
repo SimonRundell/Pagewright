@@ -7,6 +7,7 @@
   <ItemGroup>
     <PackageReference Include="HarfBuzzSharp" Version="15.0.0.100" />
     <PackageReference Include="SkiaSharp" Version="4.159.0" />
+    <PackageReference Include="SkiaSharp.HarfBuzz" Version="4.159.0" />
   </ItemGroup>
 
   <PropertyGroup>

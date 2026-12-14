@@ -2,6 +2,127 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (paused here) — Phase 0 spike 2: text layout (Pagewright.Layout) — working, real text renders, stopped mid-polish for a machine switch
+
+**Status: everything described below is built, builds clean, and all 15 tests pass. Stopping now
+at the user's request, to resume on another machine — not because anything is broken.**
+
+### What's done
+
+Built `Pagewright.Layout` from scratch per DESIGN.md section 8 / section 9 spike 2 ("render a
+justified two-column text frame with a mix of fonts, compare to a Publisher-generated PDF"):
+
+- **`LineBreaking/SimpleLineBreaker.cs`** — "UAX 14 basics," written directly rather than taking a
+  dependency. Researched alternatives first: the only .NET package matching UAX #14 is
+  **Uax14Net**, but it targets `net10.0` only (we're on `net8.0`) and its linked GitHub repo
+  (`routersys/Uax14Net`) 404s, so its claimed MIT license can't be verified against source — not
+  something to depend on. Wrote a deliberately scoped breaker instead: break after space/tab
+  (consumed), break after a hyphen between letters/digits (retained), mandatory break at CR/LF.
+  Out of scope: scripts with no spaces (CJK, Thai, ...) — not in this corpus.
+- **`Fonts/FontResolver.cs`** — exact font name via `SKFontManager.Default.MatchFamily`, else a
+  `Calibri` fallback; returns whether what it found was a substitution, so callers can surface it
+  (section 8: "never substitute silently"). The actual `.config.json` substitution table and
+  "missing fonts" panel are phase-1 editor UI, not built.
+- **`FrameLayoutEngine.cs`** — the real engine: tokenises a paragraph's runs into line-breakable
+  "tokens" (each possibly multiple "atoms" if a token spans a run/style boundary), shapes each atom
+  via **`SkiaSharp.HarfBuzz`'s `SKShaper`** (added as a package — MIT, same SkiaSharp version
+  4.159.0 already in use; confirmed by a quick scratch probe that its output `Points` are already
+  scaled to the requested `SKFont` size, so no extra unit conversion is needed), then greedily
+  packs tokens into lines against the frame's column width. Handles: paragraph alignment
+  (left/centre/right/**justify** — stretches the gap after each word's trailing space atom to fill
+  the line), line spacing, space before/after, left/right/first-line indents, multi-column flow
+  within one frame, overflow detection (stops cleanly and sets `Overflowed = true` rather than
+  drawing past the frame), and `AutofitMode.ShrinkOnOverflow` (re-lays-out at 5%-smaller font
+  scale steps down to a 50% floor until it fits or gives up).
+  - **Gotcha resolved (justify):** first implementation treated a whole "word + trailing space" as
+    one token and used an `IsWhitespaceOnly` flag to find "gaps" to stretch — but since the space
+    is fused onto the end of the word's own token, that flag was never true for ordinary prose, so
+    `gaps` was always 0 and justify silently did nothing (lines measured ~85-95% of the column
+    width in testing instead of exactly 100%). Fixed by always shaping a token's trailing single
+    space/tab as its *own* atom (never fused with the preceding word by HarfBuzz), and tracking
+    `Token.HasTrailingSpace` from that atom instead. Caught by a test asserting justified lines
+    reach ~100% of the column width, not just "doesn't crash" — worth remembering that a layout
+    engine can produce plausible-looking, fully wrong output that a naive test wouldn't catch.
+  - **Finding from real corpus text, not a bug in the usual sense:** Publisher's native format
+    represents a paragraph break as a **literal bare `\r` character inside its own `insertText`
+    call** (confirmed by inspecting the raw bridge JSON for `Utilities Carousel Scenarios.pub` —
+    e.g. `"\r"` appears standalone, mid-stream, char code `0x0D`), not only via `closeParagraph`.
+    First pass shaped that `\r` through HarfBuzz like ordinary text, and the resolved font's
+    `.notdef` glyph for a control character rendered as a visible "tofu" box after almost every
+    line in the corpus — visible in `corpus-render/*.png` before the fix. Fixed by treating `\r`
+    and `\n` the same way as `\t` already was: no shaping, zero advance, marked as a "trailing
+    space" so the existing end-of-line trim drops it. Confirms the point of actually rendering
+    against real files rather than only synthetic test strings — this would not have been found
+    from invented test text alone.
+- **Wired into `Pagewright.Render/PageRenderer.cs`**, replacing the old plain-`SKFont.DrawText`
+  placeholder: `RenderText` now calls `FrameLayoutEngine.Layout` and draws each `GlyphRun` as an
+  `SKTextBlob` via `SKTextBlobBuilder.AddPositionedRun` (confirmed via reflection against the
+  installed SkiaSharp version — API differs across versions, so checked rather than guessed).
+  Underlines draw as a separate line under the run's own width.
+
+### Verified
+
+- **15/15 tests pass** (4 new in `FrameLayoutEngineTests.cs`): a synthetic justified two-column
+  mixed-font case (the literal spike 2 scenario) with lines measured to confirm they reach the
+  column width; an unknown-font-name case asserting a substitution gets recorded rather than
+  failing silently; a too-small autofit frame asserting the scale actually drops; and a real
+  corpus file (`Packets and Rules.pub`) laid out without throwing.
+- **Ran the real corpus through it** (`CorpusRunner`, same as last entry, now rendering with real
+  shaped text instead of the placeholder): all 7 files still render, 1–20 pages each. Eyeballed
+  `corpus-render/*.png` for three files by hand (no reference-PDF comparison tool available in
+  this session — `pdftoppm`/poppler-utils isn't installed, so `Read`'s PDF support couldn't
+  rasterise `TestDocuments/*.pdf` for a side-by-side; still outstanding, see below):
+  - `Utilities Carousel Scenarios.pub` — clean, correctly wrapped, centred, bold condensed
+    heading-style text, no artefacts after the `\r` fix. Good.
+  - `Packets and Rules.pub` — same, multiple short labelled fields, all legible and well-placed.
+  - `Protocol Chain Reaction.pub` / `Roadmap of the Internet.pub` — mostly good, but one frame in
+    each rendered a single huge word ("http...", "Router Node A") filling almost the whole page at
+    a very large font size before apparently hitting overflow. Not yet diagnosed: could be a
+    genuinely huge heading/diagram-label font size in the source document (plausible — these are a
+    network-diagram worksheet and a protocol poster, both the kind of document with big callout
+    labels), or could be a real mapping issue (frame size or font size misread from the bridge
+    JSON for that particular frame). **Not root-caused yet — see "Next steps."**
+
+### Per DESIGN.md section 9's decision gate
+
+"If the spikes pass, continue. If text layout fidelity is far off, stop and report before building
+the editor." Verdict so far, based on the eyeballing above: **looks like a pass** — real paragraph
+text from real files wraps, aligns, and justifies correctly and legibly in the two files checked
+closely, which is the core risk the spike exists to test. The two oversized-heading frames are a
+flagged open question, not evidence the engine itself is broken (plain body text in those same
+files, where visible, looked fine too). Treat this as provisional until root-caused.
+
+### Next steps (in priority order, for whoever picks this up)
+
+1. **Root-cause the two oversized-heading frames** (`Protocol Chain Reaction.pub`,
+   `Roadmap of the Internet.pub`) — check the raw bridge JSON's `startTextObject`/`openSpan`
+   props for those specific frames (the scratch `dumpjson` tool and its output in
+   `%TEMP%\claude\s\...\scratchpad\dumpjson\*.json` did this before, but that's a session-temp
+   path that won't exist on another machine — rebuild it or just add a quick debug print to
+   `PubImporter` or `FrameLayoutEngine` instead) against what the reference PDF actually shows for
+   that frame, to tell "real huge heading" from "a units/mapping bug."
+2. **Get a PDF-rasterising tool working** (install poppler-utils, or find another way) so
+   `corpus-render/*.pdf` can actually be compared against `TestDocuments/*.pdf` side by side —
+   right now comparison is screenshot-of-PNG-only, which is weaker evidence than it should be for
+   a fidelity spike.
+3. Once (1) and (2) are done and the result still looks like a pass: update this entry (or add a
+   new one) with a clear go/no-go verdict per the design doc's decision gate, then move to Phase 1
+   (DESIGN.md section 9) — open/view/convert, starting from what's already wired into
+   `Pagewright.App` (Open .pub / page navigation, from the previous entry) plus this layout engine.
+4. Not started, lower priority than the above: hyphenation/mid-word breaking for an overlong
+   single word, tabs beyond a fixed 36pt stop, bullets/numbering, drop caps, caret/selection/
+   hit-testing, and the font-substitution `.config.json` + "missing fonts" panel UI (section 8).
+   None of these are spike-level risk — they're phase 1/2 editor features built on top of what's
+   here now.
+
+### Uncommitted at the point of pausing
+
+All of `src/Pagewright.Layout/*`, the `PageRenderer.cs` change, the `SkiaSharp.HarfBuzz` package
+reference, and `tests/Pagewright.Tests/FrameLayoutEngineTests.cs` are **about to be committed** in
+the same session, right after this PROGRESS.md entry — check `git log`/`git status` on whichever
+machine picks this up to confirm that commit landed; if not, the working tree described above is
+exactly this state.
+
 ## 2026-12-14 (latest) — Managed mapper (section 6.2): real .pub files now open in the app
 
 You asked for `Pagewright.ico` to be wired in, then to proceed — "proceed" being the mapper I'd

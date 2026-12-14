@@ -1,4 +1,5 @@
 using Pagewright.Core.Model;
+using Pagewright.Layout;
 using SkiaSharp;
 
 namespace Pagewright.Render;
@@ -9,6 +10,8 @@ namespace Pagewright.Render;
 /// </summary>
 public sealed class PageRenderer
 {
+    private readonly FrameLayoutEngine _layoutEngine = new();
+
     /// <summary>Draws the page's master background (if any) followed by its own frames, in z-order.</summary>
     public void Render(SKCanvas canvas, Publication publication, Page page)
     {
@@ -54,7 +57,7 @@ public sealed class PageRenderer
                 RenderPicturePlaceholder(canvas, publication, picture);
                 break;
             case TextFrame text:
-                RenderTextPlaceholder(canvas, publication, text);
+                RenderText(canvas, publication, text);
                 break;
             case TableFrame table:
                 RenderTablePlaceholder(canvas, table);
@@ -140,8 +143,8 @@ public sealed class PageRenderer
         canvas.DrawLine(rect.Right, rect.Top, rect.Left, rect.Bottom, placeholderPaint);
     }
 
-    /// <summary>Phase 0 placeholder: draws plain, unshaped text. Real layout is Pagewright.Layout's job (DESIGN.md section 8).</summary>
-    private static void RenderTextPlaceholder(SKCanvas canvas, Publication publication, TextFrame frame)
+    /// <summary>Real shaped layout via <see cref="FrameLayoutEngine"/> (DESIGN.md section 8).</summary>
+    private void RenderText(SKCanvas canvas, Publication publication, TextFrame frame)
     {
         var rect = FrameRect(frame);
 
@@ -151,33 +154,50 @@ public sealed class PageRenderer
             canvas.DrawRect(rect, fillPaint);
         }
 
-        if (!publication.Stories.TryGetValue(frame.StoryId, out var story))
+        if (publication.Stories.TryGetValue(frame.StoryId, out var story))
         {
-            return;
-        }
+            var layout = _layoutEngine.Layout(story, frame, publication.Styles, publication.FontScheme);
 
-        using var font = new SKFont(SKTypeface.FromFamilyName("Calibri") ?? SKTypeface.Default, 11);
-        using var textPaint = new SKPaint { IsAntialias = true, Color = SKColors.Black };
-
-        var x = (float)(frame.X + frame.MarginLeftPt);
-        var y = (float)(frame.Y + frame.MarginTopPt) + font.Size;
-        var bottom = (float)(frame.Y + frame.Height - frame.MarginBottomPt);
-
-        foreach (var paragraph in story.Paragraphs)
-        {
-            if (y > bottom)
+            canvas.Save();
+            canvas.Translate((float)frame.X, (float)frame.Y);
+            foreach (var line in layout.Lines)
             {
-                break;
+                foreach (var run in line.Runs)
+                {
+                    DrawGlyphRun(canvas, run, (float)line.Baseline);
+                }
             }
-
-            canvas.DrawText(paragraph.PlainText, x, y, font, textPaint);
-            y += font.Size * 1.2f;
+            canvas.Restore();
         }
 
         if (frame.Line.IsVisible)
         {
             using var strokePaint = BuildStrokePaint(frame.Line);
             canvas.DrawRect(rect, strokePaint);
+        }
+    }
+
+    private static void DrawGlyphRun(SKCanvas canvas, GlyphRun run, float baseline)
+    {
+        if (run.GlyphIds.Length == 0)
+        {
+            return;
+        }
+
+        using var font = new SKFont(run.Typeface, run.FontSizePt);
+        using var paint = new SKPaint { IsAntialias = true, Color = ToSkColor(run.Color) };
+
+        var builder = new SKTextBlobBuilder();
+        builder.AddPositionedRun(run.GlyphIds, font, run.Positions);
+
+        using var blob = builder.Build();
+        canvas.DrawText(blob, run.PenX, baseline, paint);
+
+        if (run.Underline)
+        {
+            using var underlinePaint = new SKPaint { IsAntialias = true, Color = ToSkColor(run.Color), StrokeWidth = Math.Max(1f, run.FontSizePt / 14f) };
+            var underlineY = baseline + run.FontSizePt * 0.1f;
+            canvas.DrawLine(run.PenX, underlineY, run.PenX + run.Width, underlineY, underlinePaint);
         }
     }
 
