@@ -140,6 +140,7 @@ public partial class MainWindow : Window
         var scale = Math.Min(e.Info.Width / (float)_publication.PageWidthPt, e.Info.Height / (float)_publication.PageHeightPt);
 
         RefreshPictureControls();
+        RefreshTextFormattingControls();
 
         canvas.Clear(new SKColor(0x80, 0x80, 0x80));
         canvas.Save();
@@ -469,7 +470,7 @@ public partial class MainWindow : Window
         RefreshPageMasterCombo();
     }
 
-    private void EditMasterToggleButton_Click(object sender, RoutedEventArgs e)
+    private void EditMasterPageMenuItem_Click(object sender, RoutedEventArgs e)
     {
         if (_editingMaster is not null)
         {
@@ -480,7 +481,7 @@ public partial class MainWindow : Window
             var master = SelectedMasterPage();
             if (master is null)
             {
-                EditMasterToggleButton.IsChecked = false;
+                EditMasterPageMenuItem.IsChecked = false;
                 StatusText.Text = "Pick (or create) a master page first.";
                 return;
             }
@@ -504,17 +505,18 @@ public partial class MainWindow : Window
         PrevPageButton.IsEnabled = !editing;
         NextPageButton.IsEnabled = !editing;
         ThumbnailPanel.IsEnabled = !editing;
-        AddPageButton.IsEnabled = !editing;
-        DuplicatePageButton.IsEnabled = !editing;
-        DeletePageButton.IsEnabled = !editing;
-        MovePageUpButton.IsEnabled = !editing;
-        MovePageDownButton.IsEnabled = !editing;
+        AddPageMenuItem.IsEnabled = !editing;
+        DuplicatePageMenuItem.IsEnabled = !editing;
+        DeletePageMenuItem.IsEnabled = !editing;
+        MovePageEarlierMenuItem.IsEnabled = !editing;
+        MovePageLaterMenuItem.IsEnabled = !editing;
         PageSizeCombo.IsEnabled = !editing;
         PageMasterCombo.IsEnabled = !editing;
-        NewMasterButton.IsEnabled = !editing;
-        DeleteMasterButton.IsEnabled = !editing;
-        EditMasterToggleButton.IsChecked = editing;
+        NewMasterMenuItem.IsEnabled = !editing;
+        DeleteMasterMenuItem.IsEnabled = !editing;
+        EditMasterPageMenuItem.IsChecked = editing;
         MasterEditingStatusText.Text = editing ? $"Editing master \"{_editingMaster!.Name}\" — frames here show on every page using it." : string.Empty;
+        MasterEditingStatusText.Visibility = editing ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void InsertPageNumberFieldButton_Click(object sender, RoutedEventArgs e)
@@ -1475,6 +1477,8 @@ public partial class MainWindow : Window
     {
         UndoButton.IsEnabled = _commandManager.CanUndo;
         RedoButton.IsEnabled = _commandManager.CanRedo;
+        UndoMenuItem.IsEnabled = _commandManager.CanUndo;
+        RedoMenuItem.IsEnabled = _commandManager.CanRedo;
     }
 
     private void DeleteSelectedFrames()
@@ -1482,6 +1486,65 @@ public partial class MainWindow : Window
         var commands = _selectedFrames.Select(frame => (ICommand)new DeleteFrameCommand(CurrentFrames, frame)).ToList();
         ExecuteAsOne(commands, "Delete frame");
         _selectedFrames.Clear();
+    }
+
+    // --- Edit menu: thin wrappers over the same methods Ctrl+X/C/V/A and Delete already call from
+    // HandleTextEditKey/Window_KeyDown, so the menu and the keyboard shortcuts can never drift apart. ---
+
+    private void EditCutMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editingFrame is not { } frame)
+        {
+            StatusText.Text = "Double-click into a text frame first.";
+            return;
+        }
+        CutSelection(frame, _publication.Stories[frame.StoryId]);
+    }
+
+    private void EditCopyMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editingFrame is not { } frame)
+        {
+            StatusText.Text = "Double-click into a text frame first.";
+            return;
+        }
+        CopySelection(_publication.Stories[frame.StoryId]);
+    }
+
+    private void EditPasteMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editingFrame is not { } frame)
+        {
+            StatusText.Text = "Double-click into a text frame first.";
+            return;
+        }
+        PasteIntoStory(frame, _publication.Stories[frame.StoryId]);
+    }
+
+    private void EditSelectAllMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editingFrame is not { } frame)
+        {
+            StatusText.Text = "Double-click into a text frame first.";
+            return;
+        }
+        SelectAll(_publication.Stories[frame.StoryId]);
+    }
+
+    /// <summary>Same "what does Delete mean right now" dispatch as <see cref="Window_KeyDown"/>: inside a text edit, delete the selection (or the next character); otherwise delete the selected frame(s).</summary>
+    private void EditDeleteMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editingFrame is { } frame)
+        {
+            DeleteSelectionOrForward(frame, _publication.Stories[frame.StoryId]);
+            return;
+        }
+        if (_selectedFrames.Count > 0)
+        {
+            DeleteSelectedFrames();
+            return;
+        }
+        StatusText.Text = "Nothing selected to delete.";
     }
 
     private void BringToFrontButton_Click(object sender, RoutedEventArgs e) => ApplyZOrder(toFront: true);
@@ -1699,6 +1762,7 @@ public partial class MainWindow : Window
         var frame = SelectedPictureFrame;
         var enabled = frame is not null;
 
+        PictureToolsPanel.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
         ReplaceImageButton.IsEnabled = enabled;
         PictureFitModeCombo.IsEnabled = enabled;
         FlipHorizontalButton.IsEnabled = enabled;
@@ -1716,6 +1780,12 @@ public partial class MainWindow : Window
         _suppressPictureControlsEvent = true;
         PictureFitModeCombo.SelectedIndex = (int)frame.FitMode;
         _suppressPictureControlsEvent = false;
+    }
+
+    /// <summary>Shows the Bold/Italic/Font/Size row only while actively editing a text frame — same per-paint-frame refresh pattern as <see cref="RefreshPictureControls"/>, for the same reason.</summary>
+    private void RefreshTextFormattingControls()
+    {
+        TextFormattingPanel.Visibility = _editingFrame is not null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     // --- in-place text editing (DESIGN.md section 9 phase 2) --------------------------------------

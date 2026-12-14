@@ -2,6 +2,57 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Rebuild the toolbar as a menu bar + slim toolbar + context rows
+
+Not a DESIGN.md feature — a housekeeping pass you asked for after the previous entry's text-editing
+work left seven permanently-visible button rows, most of them disabled most of the time. Asked for a
+direction and a structural choice up front (menu bar + slim toolbar, over "fewer rows, no menu" or a
+ribbon) before touching anything, since restyling the whole window chrome is exactly the kind of
+"state the direction, wait for a nod" change the workflow calls for.
+
+**New `Menu`** (File, Edit, Insert, Format, Arrange, Page, View) holds every one-shot command, each
+with its shortcut shown via `InputGestureText` where one exists. Three Edit-menu entries didn't exist
+as clickable commands anywhere before now — Cut/Copy/Paste/Select All/Delete were keyboard-only
+(`HandleTextEditKey`'s Ctrl-modifier switch, `Window_KeyDown`'s Delete handling) — so these got thin
+wrapper methods that call the exact same underlying methods the shortcuts already did, rather than a
+second implementation that could drift from them.
+
+**Slim always-visible toolbar**: just Open .pub/.pgw, Save .pgw, Undo, Redo — the only things frequent
+enough to earn a permanent click target per the agreed direction.
+
+**Bottom status bar**: page navigation, page size, master assignment, the "editing master X" notice,
+FPS and status text all moved down here from the top — this is also where the "editing master" notice
+now hides itself (`Visibility.Collapsed`) when not applicable, rather than just showing empty text.
+
+**Two rows that only appear when relevant, instead of sitting there disabled:** the picture-tools row
+(Replace/Fit/Flip/Crop) and the text-formatting row (Bold/Italic/Font/Size). Both ride the exact same
+"recompute once per paint frame" pattern `RefreshPictureControls` already used for enabling its
+buttons — extended to toggle the whole row's `Visibility` too, and a new sibling
+`RefreshTextFormattingControls` added for the text row, both called from the one place
+(`SkCanvas_PaintSurface`) that already runs 60×/sec, rather than threaded through every spot the
+selection or edit state can change.
+
+Comboboxes (page size, page master, picture fit, font name/size) deliberately did **not** move into
+the menu — a dropdown menu is a poor home for a control that needs typed or multi-way input, so those
+stayed as toolbar/status-bar/context-row widgets while only plain one-shot commands moved into the
+menu proper.
+
+### Verification
+
+Build clean, 64/64 tests (no logic changed, pure UI reorganisation — same test count as the previous
+entry). **You confirmed live:** "That's good."
+
+### Next steps
+
+1. Finish the selection DESIGN.md bullet: rotate, group, align and distribute — the next slice,
+   picked over shapes/lines editing and the smaller named gaps below.
+2. PageUp/PageDown still not implemented (tracked from the previous entry).
+3. Known limits, lower priority, unchanged: empty paragraphs unreachable by mouse/Up-Down,
+   Ctrl+Left/Right word jump, plain-text-only clipboard, per-run (not uniform) Bold/Italic toggling,
+   drag-out-from-ruler guides, grid snap, margin/column guides, hyphenation/mid-word breaking, tabs
+   beyond a fixed 36pt stop, bullets/numbering, drop caps, the font-substitution `.config.json`
+   user-editable table, renaming a master page, inserting a page-number field mid-sentence.
+
 ## 2026-12-14 (continued) — Round out text editing: bug fixes, cursor movement, verified live
 
 Picked back up from the previous entry's paused, unverified state. A read-only review before this

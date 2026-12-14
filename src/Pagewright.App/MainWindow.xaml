@@ -1,4 +1,4 @@
-﻿<Window x:Class="Pagewright.App.MainWindow"
+<Window x:Class="Pagewright.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
@@ -9,35 +9,69 @@
         Title="Pagewright" Height="800" Width="1100" Icon="Pagewright.ico"
         KeyDown="Window_KeyDown" TextInput="Window_TextInput">
     <DockPanel>
+        <Menu DockPanel.Dock="Top" Background="#FFEFEFEF">
+            <MenuItem Header="_File">
+                <MenuItem Header="Open .pub..." Click="OpenPubButton_Click" />
+                <MenuItem Header="Open .pgw..." Click="OpenPgwButton_Click" />
+                <MenuItem Header="Save .pgw..." Click="SavePgwButton_Click" />
+                <Separator />
+                <MenuItem Header="Export PDF..." Click="ExportPdfButton_Click" />
+                <MenuItem Header="Print..." Click="PrintButton_Click" />
+            </MenuItem>
+            <MenuItem Header="_Edit">
+                <MenuItem x:Name="UndoMenuItem" Header="Undo" InputGestureText="Ctrl+Z" Click="UndoButton_Click" IsEnabled="False" />
+                <MenuItem x:Name="RedoMenuItem" Header="Redo" InputGestureText="Ctrl+Y" Click="RedoButton_Click" IsEnabled="False" />
+                <Separator />
+                <MenuItem Header="Cut" InputGestureText="Ctrl+X" Click="EditCutMenuItem_Click" />
+                <MenuItem Header="Copy" InputGestureText="Ctrl+C" Click="EditCopyMenuItem_Click" />
+                <MenuItem Header="Paste" InputGestureText="Ctrl+V" Click="EditPasteMenuItem_Click" />
+                <MenuItem Header="Select All" InputGestureText="Ctrl+A" Click="EditSelectAllMenuItem_Click" />
+                <Separator />
+                <MenuItem Header="Delete" InputGestureText="Del" Click="EditDeleteMenuItem_Click" />
+            </MenuItem>
+            <MenuItem Header="_Insert">
+                <MenuItem Header="Text Frame" Click="InsertTextFrameButton_Click" />
+                <MenuItem Header="Picture..." Click="InsertPictureButton_Click" />
+                <Separator />
+                <MenuItem Header="Horizontal Guide" Click="AddHorizontalGuideButton_Click" ToolTip="Drag a guide off the page to remove it." />
+                <MenuItem Header="Vertical Guide" Click="AddVerticalGuideButton_Click" ToolTip="Drag a guide off the page to remove it." />
+                <Separator />
+                <MenuItem Header="Page Number Field" Click="InsertPageNumberFieldButton_Click" />
+            </MenuItem>
+            <MenuItem Header="F_ormat">
+                <MenuItem Header="Bold" InputGestureText="Ctrl+B" FontWeight="Bold" Click="BoldButton_Click" />
+                <MenuItem Header="Italic" InputGestureText="Ctrl+I" FontStyle="Italic" Click="ItalicButton_Click" />
+            </MenuItem>
+            <MenuItem Header="_Arrange">
+                <MenuItem Header="Bring to Front" Click="BringToFrontButton_Click" />
+                <MenuItem Header="Send to Back" Click="SendToBackButton_Click" />
+            </MenuItem>
+            <MenuItem Header="_Page">
+                <MenuItem x:Name="AddPageMenuItem" Header="Add Page" Click="AddPageButton_Click" />
+                <MenuItem x:Name="DuplicatePageMenuItem" Header="Duplicate Page" Click="DuplicatePageButton_Click" />
+                <MenuItem x:Name="DeletePageMenuItem" Header="Delete Page" Click="DeletePageButton_Click" />
+                <MenuItem x:Name="MovePageEarlierMenuItem" Header="Move Page Earlier" Click="MovePageUpButton_Click" />
+                <MenuItem x:Name="MovePageLaterMenuItem" Header="Move Page Later" Click="MovePageDownButton_Click" />
+                <Separator />
+                <MenuItem x:Name="NewMasterMenuItem" Header="New Master" Click="NewMasterButton_Click" />
+                <MenuItem x:Name="DeleteMasterMenuItem" Header="Delete Master" Click="DeleteMasterButton_Click" />
+            </MenuItem>
+            <MenuItem Header="_View">
+                <MenuItem x:Name="EditMasterPageMenuItem" Header="Edit Master Page" IsCheckable="True" Click="EditMasterPageMenuItem_Click" />
+            </MenuItem>
+        </Menu>
+
         <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
             <Button x:Name="OpenPubButton" Content="Open .pub..." Margin="6" Padding="8,4" Click="OpenPubButton_Click" />
             <Button x:Name="OpenPgwButton" Content="Open .pgw..." Margin="6" Padding="8,4" Click="OpenPgwButton_Click" />
             <Button x:Name="SavePgwButton" Content="Save .pgw..." Margin="6" Padding="8,4" Click="SavePgwButton_Click" />
-            <Button x:Name="ExportPdfButton" Content="Export PDF" Margin="6" Padding="8,4" Click="ExportPdfButton_Click" />
-            <Button x:Name="PrintButton" Content="Print" Margin="6" Padding="8,4" Click="PrintButton_Click" />
             <Button x:Name="UndoButton" Content="Undo" Margin="6" Padding="8,4" Click="UndoButton_Click" IsEnabled="False" />
             <Button x:Name="RedoButton" Content="Redo" Margin="6" Padding="8,4" Click="RedoButton_Click" IsEnabled="False" />
-            <Button x:Name="BringToFrontButton" Content="Bring to front" Margin="6" Padding="8,4" Click="BringToFrontButton_Click" />
-            <Button x:Name="SendToBackButton" Content="Send to back" Margin="6" Padding="8,4" Click="SendToBackButton_Click" />
-            <Button x:Name="PrevPageButton" Content="◀" Margin="6,6,0,6" Padding="8,4" Click="PrevPageButton_Click" />
-            <TextBlock x:Name="PageIndicatorText" Margin="4,0" VerticalAlignment="Center" Text="page 1 / 1" />
-            <Button x:Name="NextPageButton" Content="▶" Margin="0,6,6,6" Padding="8,4" Click="NextPageButton_Click" />
-            <TextBlock x:Name="FpsText" Margin="12,0" VerticalAlignment="Center" Text="fps: -" />
-            <TextBlock x:Name="StatusText" Margin="12,0" VerticalAlignment="Center" />
         </StackPanel>
 
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
-            <Button x:Name="AddPageButton" Content="Add page" Margin="6" Padding="8,4" Click="AddPageButton_Click" />
-            <Button x:Name="DuplicatePageButton" Content="Duplicate page" Margin="6" Padding="8,4" Click="DuplicatePageButton_Click" />
-            <Button x:Name="DeletePageButton" Content="Delete page" Margin="6" Padding="8,4" Click="DeletePageButton_Click" />
-            <Button x:Name="MovePageUpButton" Content="Move page ◀" Margin="6" Padding="8,4" Click="MovePageUpButton_Click" />
-            <Button x:Name="MovePageDownButton" Content="Move page ▶" Margin="6" Padding="8,4" Click="MovePageDownButton_Click" />
-            <TextBlock Text="Page size:" Margin="12,0,4,0" VerticalAlignment="Center" />
-            <ComboBox x:Name="PageSizeCombo" Width="160" Margin="0,6" VerticalContentAlignment="Center" SelectionChanged="PageSizeCombo_SelectionChanged" />
-        </StackPanel>
-
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
-            <Button x:Name="InsertPictureButton" Content="Insert picture..." Margin="6" Padding="8,4" Click="InsertPictureButton_Click" />
+        <!-- Picture tools: only shown while exactly one picture frame is selected (RefreshPictureControls). -->
+        <StackPanel x:Name="PictureToolsPanel" DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF" Visibility="Collapsed">
+            <TextBlock Text="Picture:" Margin="6,0,4,0" VerticalAlignment="Center" FontWeight="Bold" Foreground="Gray" />
             <Button x:Name="ReplaceImageButton" Content="Replace image..." Margin="6" Padding="8,4" Click="ReplaceImageButton_Click" />
             <TextBlock Text="Fit:" Margin="12,0,4,0" VerticalAlignment="Center" />
             <ComboBox x:Name="PictureFitModeCombo" Width="90" Margin="0,6" VerticalContentAlignment="Center" SelectionChanged="PictureFitModeCombo_SelectionChanged">
@@ -52,24 +86,9 @@
             <Button x:Name="ResetCropButton" Content="Reset crop" Margin="6" Padding="8,4" Click="ResetCropButton_Click" />
         </StackPanel>
 
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
-            <Button x:Name="AddHorizontalGuideButton" Content="Add horizontal guide" Margin="6" Padding="8,4" Click="AddHorizontalGuideButton_Click" />
-            <Button x:Name="AddVerticalGuideButton" Content="Add vertical guide" Margin="6" Padding="8,4" Click="AddVerticalGuideButton_Click" />
-            <TextBlock Text="Drag a guide off the page to remove it." Margin="12,0" VerticalAlignment="Center" Foreground="Gray" FontStyle="Italic" />
-        </StackPanel>
-
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
-            <TextBlock Text="Page master:" Margin="6,0,4,0" VerticalAlignment="Center" />
-            <ComboBox x:Name="PageMasterCombo" Width="140" Margin="0,6" VerticalContentAlignment="Center" SelectionChanged="PageMasterCombo_SelectionChanged" />
-            <Button x:Name="NewMasterButton" Content="New master" Margin="6" Padding="8,4" Click="NewMasterButton_Click" />
-            <ToggleButton x:Name="EditMasterToggleButton" Content="Edit master" Margin="6" Padding="8,4" Click="EditMasterToggleButton_Click" />
-            <Button x:Name="DeleteMasterButton" Content="Delete master" Margin="6" Padding="8,4" Click="DeleteMasterButton_Click" />
-            <Button x:Name="InsertPageNumberFieldButton" Content="Insert page number field" Margin="6" Padding="8,4" Click="InsertPageNumberFieldButton_Click" />
-            <TextBlock x:Name="MasterEditingStatusText" Margin="12,0" VerticalAlignment="Center" FontWeight="Bold" Foreground="DarkRed" />
-        </StackPanel>
-
-        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
-            <Button x:Name="InsertTextFrameButton" Content="Insert text frame" Margin="6" Padding="8,4" Click="InsertTextFrameButton_Click" />
+        <!-- Text formatting: only shown while actively editing a text frame (RefreshTextFormattingControls). -->
+        <StackPanel x:Name="TextFormattingPanel" DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF" Visibility="Collapsed">
+            <TextBlock Text="Text:" Margin="6,0,4,0" VerticalAlignment="Center" FontWeight="Bold" Foreground="Gray" />
             <Button x:Name="BoldButton" Content="Bold" Margin="6" Padding="8,4" FontWeight="Bold" Click="BoldButton_Click" />
             <Button x:Name="ItalicButton" Content="Italic" Margin="6" Padding="8,4" FontStyle="Italic" Click="ItalicButton_Click" />
             <TextBlock Text="Font:" Margin="12,0,4,0" VerticalAlignment="Center" />
@@ -100,7 +119,20 @@
                 <ComboBoxItem Content="48" />
                 <ComboBoxItem Content="72" />
             </ComboBox>
-            <TextBlock Text="Select text, then Bold/Italic (or Ctrl+B/Ctrl+I), a font/size (Enter to apply) — also Ctrl+A/C/X/V, Home/End, Up/Down, Shift+arrows to select." Margin="12,0" VerticalAlignment="Center" Foreground="Gray" FontStyle="Italic" />
+            <TextBlock Text="Select text first. Enter applies font/size; Ctrl+B/I toggles bold/italic." Margin="12,0" VerticalAlignment="Center" Foreground="Gray" FontStyle="Italic" />
+        </StackPanel>
+
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Background="#FFEFEFEF">
+            <Button x:Name="PrevPageButton" Content="◀" Margin="6,6,0,6" Padding="8,4" Click="PrevPageButton_Click" />
+            <TextBlock x:Name="PageIndicatorText" Margin="4,0" VerticalAlignment="Center" Text="page 1 / 1" />
+            <Button x:Name="NextPageButton" Content="▶" Margin="0,6,6,6" Padding="8,4" Click="NextPageButton_Click" />
+            <TextBlock Text="Size:" Margin="12,0,4,0" VerticalAlignment="Center" />
+            <ComboBox x:Name="PageSizeCombo" Width="150" Margin="0,6" VerticalContentAlignment="Center" SelectionChanged="PageSizeCombo_SelectionChanged" />
+            <TextBlock Text="Master:" Margin="12,0,4,0" VerticalAlignment="Center" />
+            <ComboBox x:Name="PageMasterCombo" Width="130" Margin="0,6" VerticalContentAlignment="Center" SelectionChanged="PageMasterCombo_SelectionChanged" />
+            <TextBlock x:Name="MasterEditingStatusText" Margin="12,0" VerticalAlignment="Center" FontWeight="Bold" Foreground="DarkRed" />
+            <TextBlock x:Name="FpsText" Margin="12,0" VerticalAlignment="Center" Text="fps: -" />
+            <TextBlock x:Name="StatusText" Margin="12,0" VerticalAlignment="Center" />
         </StackPanel>
 
         <Border DockPanel.Dock="Left" Width="150" Background="#FFF5F5F5" BorderBrush="#FFCCCCCC" BorderThickness="0,0,1,0">
