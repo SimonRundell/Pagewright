@@ -30,12 +30,12 @@ public class CommandManagerTests
         var frame = new ShapeFrame();
         var manager = new CommandManager();
 
-        manager.Execute(new AddFrameCommand(page, frame));
+        manager.Execute(new AddFrameCommand(page.Frames, frame));
         manager.Undo();
         Assert.Empty(page.Frames);
         Assert.True(manager.CanRedo);
 
-        manager.Execute(new AddFrameCommand(page, new ShapeFrame()));
+        manager.Execute(new AddFrameCommand(page.Frames, new ShapeFrame()));
         Assert.False(manager.CanRedo);
     }
 
@@ -48,7 +48,7 @@ public class CommandManagerTests
         var manager = new CommandManager();
 
         var composite = new CompositeCommand(
-            [new AddFrameCommand(page, frameA), new AddFrameCommand(page, frameB)],
+            [new AddFrameCommand(page.Frames, frameA), new AddFrameCommand(page.Frames, frameB)],
             "Add two frames");
 
         manager.Execute(composite);

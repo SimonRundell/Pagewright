@@ -58,28 +58,40 @@ public sealed class PageRenderer
     {
         canvas.Clear(SKColors.White);
         _lastOverflowedFrames.Clear();
+        var pageNumber = publication.Pages.IndexOf(page) + 1;
 
         if (page.MasterPageId is Guid masterId)
         {
             var master = publication.MasterPages.FirstOrDefault(m => m.Id == masterId);
             if (master is not null)
             {
-                RenderFrames(canvas, publication, master.Frames);
+                RenderFrames(canvas, publication, master.Frames, pageNumber);
             }
         }
 
-        RenderFrames(canvas, publication, page.Frames);
+        RenderFrames(canvas, publication, page.Frames, pageNumber);
     }
 
-    private void RenderFrames(SKCanvas canvas, Publication publication, IReadOnlyList<Frame> frames)
+    /// <summary>
+    /// Draws a master page's own frames in isolation, for the "edit this master" surface — there's no
+    /// real page behind it, so any page-number field shows a placeholder page 1.
+    /// </summary>
+    public void RenderMasterPage(SKCanvas canvas, Publication publication, MasterPage master)
+    {
+        canvas.Clear(SKColors.White);
+        _lastOverflowedFrames.Clear();
+        RenderFrames(canvas, publication, master.Frames, pageNumber: 1);
+    }
+
+    private void RenderFrames(SKCanvas canvas, Publication publication, IReadOnlyList<Frame> frames, int pageNumber)
     {
         foreach (var frame in frames.OrderBy(f => f.ZOrder))
         {
-            RenderFrame(canvas, publication, frame);
+            RenderFrame(canvas, publication, frame, pageNumber);
         }
     }
 
-    private void RenderFrame(SKCanvas canvas, Publication publication, Frame frame)
+    private void RenderFrame(SKCanvas canvas, Publication publication, Frame frame, int pageNumber)
     {
         canvas.Save();
 
@@ -99,7 +111,7 @@ public sealed class PageRenderer
                 RenderPicture(canvas, publication, picture);
                 break;
             case TextFrame text:
-                RenderText(canvas, publication, text);
+                RenderText(canvas, publication, text, pageNumber);
                 break;
             case TableFrame table:
                 RenderTablePlaceholder(canvas, table);
@@ -255,7 +267,7 @@ public sealed class PageRenderer
     }
 
     /// <summary>Real shaped layout via <see cref="FrameLayoutEngine"/> (DESIGN.md section 8).</summary>
-    private void RenderText(SKCanvas canvas, Publication publication, TextFrame frame)
+    private void RenderText(SKCanvas canvas, Publication publication, TextFrame frame, int pageNumber)
     {
         var rect = FrameRect(frame);
 
@@ -267,7 +279,7 @@ public sealed class PageRenderer
 
         if (publication.Stories.TryGetValue(frame.StoryId, out var story))
         {
-            var layout = _layoutEngine.Layout(story, frame, publication.Styles, publication.FontScheme);
+            var layout = _layoutEngine.Layout(WithPageNumberSubstituted(story, pageNumber), frame, publication.Styles, publication.FontScheme);
             if (layout.Overflowed)
             {
                 _lastOverflowedFrames.Add(frame);
@@ -290,6 +302,36 @@ public sealed class PageRenderer
             using var strokePaint = BuildStrokePaint(frame.Line);
             canvas.DrawRect(rect, strokePaint);
         }
+    }
+
+    /// <summary>
+    /// Returns <paramref name="story"/> unchanged unless it contains a page-number field, in which
+    /// case it returns a transient clone with that run's text set to <paramref name="pageNumber"/> —
+    /// the stored story is never mutated, since the very same master story is rendered again with a
+    /// different number for every other page that uses it.
+    /// </summary>
+    private static Story WithPageNumberSubstituted(Story story, int pageNumber)
+    {
+        if (!story.Paragraphs.Any(p => p.Runs.Any(r => r.IsPageNumberField)))
+        {
+            return story;
+        }
+
+        var clone = new Story();
+        foreach (var paragraph in story.Paragraphs)
+        {
+            var clonedParagraph = new Paragraph { StyleName = paragraph.StyleName, Overrides = paragraph.Overrides };
+            foreach (var run in paragraph.Runs)
+            {
+                clonedParagraph.Runs.Add(new Run
+                {
+                    Text = run.IsPageNumberField ? pageNumber.ToString() : run.Text,
+                    Overrides = run.Overrides,
+                });
+            }
+            clone.Paragraphs.Add(clonedParagraph);
+        }
+        return clone;
     }
 
     private static void DrawGlyphRun(SKCanvas canvas, GlyphRun run, float baseline)

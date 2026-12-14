@@ -7,6 +7,14 @@ public sealed class Run
 
     /// <summary>Overrides on top of the paragraph's default character style. Null fields fall through.</summary>
     public CharacterStyle? Overrides { get; set; }
+
+    /// <summary>
+    /// When true, <see cref="Text"/> is ignored at render time and replaced with the 1-based number
+    /// of whichever page is actually being drawn (DESIGN.md section 9 phase 2's "page-number field")
+    /// — what makes a master page's footer show the right number on every page that uses it, rather
+    /// than one fixed number baked into the master itself.
+    /// </summary>
+    public bool IsPageNumberField { get; set; }
 }
 
 /// <summary>One paragraph: a named style plus overrides, and the runs that make up its text.</summary>

@@ -77,6 +77,55 @@ public class PageRendererTests
         Assert.DoesNotContain(roomy, renderer.LastOverflowedFrames);
     }
 
+    [Fact]
+    public void Render_MasterPageNumberField_ShowsADifferentNumberOnEachPage()
+    {
+        var publication = new Publication { PageWidthPt = 200, PageHeightPt = 200 };
+
+        var story = new Story();
+        story.Paragraphs.Add(new Paragraph { Runs = { new Run { IsPageNumberField = true, Overrides = new CharacterStyle { Name = "(test)", FontSizePt = 60 } } } });
+        publication.Stories[story.Id] = story;
+
+        var master = new MasterPage();
+        master.Frames.Add(new TextFrame { StoryId = story.Id, X = 0, Y = 0, Width = 200, Height = 200 });
+        publication.MasterPages.Add(master);
+
+        var pageOne = new Page { MasterPageId = master.Id };
+        var pageTwo = new Page { MasterPageId = master.Id };
+        publication.Pages.AddRange([pageOne, pageTwo]);
+
+        var renderer = new PageRenderer();
+
+        using var surfaceOne = SKSurface.Create(new SKImageInfo(200, 200));
+        renderer.Render(surfaceOne.Canvas, publication, pageOne);
+        using var imageOne = surfaceOne.Snapshot();
+
+        using var surfaceTwo = SKSurface.Create(new SKImageInfo(200, 200));
+        renderer.Render(surfaceTwo.Canvas, publication, pageTwo);
+        using var imageTwo = surfaceTwo.Snapshot();
+
+        // "1" and "2" occupy different pixels, so the two renders must differ somewhere — proving the
+        // field actually substitutes the page it's drawn on rather than always showing the same glyph.
+        using var pixmapOne = imageOne.PeekPixels();
+        using var pixmapTwo = imageTwo.PeekPixels();
+        var sawDifference = false;
+        for (var x = 0; x < 200 && !sawDifference; x += 2)
+        {
+            for (var y = 0; y < 200 && !sawDifference; y += 2)
+            {
+                if (pixmapOne.GetPixelColor(x, y) != pixmapTwo.GetPixelColor(x, y))
+                {
+                    sawDifference = true;
+                }
+            }
+        }
+
+        Assert.True(sawDifference);
+
+        // The master's own stored story must never be mutated by rendering either page.
+        Assert.True(story.Paragraphs[0].Runs[0].IsPageNumberField);
+    }
+
     // 40px quadrants, not 1px: RenderPicture's Mitchell cubic resampling blends several source texels
     // near any colour seam, so a 2x2px fixture would never sample pure colour anywhere once magnified —
     // 40px quadrants leave a large pure-colour interior safely away from every seam to sample.

@@ -109,4 +109,48 @@ public class PageCommandsTests
         Assert.NotEqual(page.Id, clone.Id);
         Assert.Single(clone.Frames);
     }
+
+    [Fact]
+    public void AddMasterPageCommand_UndoRemovesIt()
+    {
+        var publication = new Publication();
+        var master = new MasterPage { Name = "Master A" };
+        var manager = new CommandManager();
+
+        manager.Execute(new AddMasterPageCommand(publication, master));
+        Assert.Single(publication.MasterPages);
+
+        manager.Undo();
+        Assert.Empty(publication.MasterPages);
+    }
+
+    [Fact]
+    public void RemoveMasterPageCommand_UndoRestoresAtOriginalIndex()
+    {
+        var publication = new Publication();
+        var a = new MasterPage { Name = "A" };
+        var b = new MasterPage { Name = "B" };
+        publication.MasterPages.AddRange([a, b]);
+        var manager = new CommandManager();
+
+        manager.Execute(new RemoveMasterPageCommand(publication, a));
+        Assert.Equal([b], publication.MasterPages);
+
+        manager.Undo();
+        Assert.Equal([a, b], publication.MasterPages);
+    }
+
+    [Fact]
+    public void SetPageMasterCommand_UndoRestoresPreviousAssignment()
+    {
+        var page = new Page();
+        var masterId = Guid.NewGuid();
+        var manager = new CommandManager();
+
+        manager.Execute(new SetPageMasterCommand(page, null, masterId));
+        Assert.Equal(masterId, page.MasterPageId);
+
+        manager.Undo();
+        Assert.Null(page.MasterPageId);
+    }
 }

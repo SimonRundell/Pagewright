@@ -103,3 +103,67 @@ public sealed class SetPageSizeCommand : ICommand
         _publication.Orientation = size.Orientation;
     }
 }
+
+/// <summary>Adds a master page to the publication, removing it again on undo.</summary>
+public sealed class AddMasterPageCommand : ICommand
+{
+    private readonly Publication _publication;
+    private readonly MasterPage _masterPage;
+
+    public string Description => "Add master page";
+
+    public AddMasterPageCommand(Publication publication, MasterPage masterPage)
+    {
+        _publication = publication;
+        _masterPage = masterPage;
+    }
+
+    public void Execute() => _publication.MasterPages.Add(_masterPage);
+
+    public void Undo() => _publication.MasterPages.Remove(_masterPage);
+}
+
+/// <summary>Removes a master page, restoring it at its original index on undo. Callers are expected to have already confirmed no page still references it.</summary>
+public sealed class RemoveMasterPageCommand : ICommand
+{
+    private readonly Publication _publication;
+    private readonly MasterPage _masterPage;
+    private int _index;
+
+    public string Description => "Delete master page";
+
+    public RemoveMasterPageCommand(Publication publication, MasterPage masterPage)
+    {
+        _publication = publication;
+        _masterPage = masterPage;
+    }
+
+    public void Execute()
+    {
+        _index = _publication.MasterPages.IndexOf(_masterPage);
+        _publication.MasterPages.Remove(_masterPage);
+    }
+
+    public void Undo() => _publication.MasterPages.Insert(Math.Clamp(_index, 0, _publication.MasterPages.Count), _masterPage);
+}
+
+/// <summary>Assigns (or clears) which master page a page uses, restoring the previous assignment on undo.</summary>
+public sealed class SetPageMasterCommand : ICommand
+{
+    private readonly Page _page;
+    private readonly Guid? _before;
+    private readonly Guid? _after;
+
+    public string Description => "Change page master";
+
+    public SetPageMasterCommand(Page page, Guid? before, Guid? after)
+    {
+        _page = page;
+        _before = before;
+        _after = after;
+    }
+
+    public void Execute() => _page.MasterPageId = _after;
+
+    public void Undo() => _page.MasterPageId = _before;
+}

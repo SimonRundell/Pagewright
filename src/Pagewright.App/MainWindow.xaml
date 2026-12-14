@@ -58,6 +58,16 @@
             <TextBlock Text="Drag a guide off the page to remove it." Margin="12,0" VerticalAlignment="Center" Foreground="Gray" FontStyle="Italic" />
         </StackPanel>
 
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
+            <TextBlock Text="Page master:" Margin="6,0,4,0" VerticalAlignment="Center" />
+            <ComboBox x:Name="PageMasterCombo" Width="140" Margin="0,6" VerticalContentAlignment="Center" SelectionChanged="PageMasterCombo_SelectionChanged" />
+            <Button x:Name="NewMasterButton" Content="New master" Margin="6" Padding="8,4" Click="NewMasterButton_Click" />
+            <ToggleButton x:Name="EditMasterToggleButton" Content="Edit master" Margin="6" Padding="8,4" Click="EditMasterToggleButton_Click" />
+            <Button x:Name="DeleteMasterButton" Content="Delete master" Margin="6" Padding="8,4" Click="DeleteMasterButton_Click" />
+            <Button x:Name="InsertPageNumberFieldButton" Content="Insert page number field" Margin="6" Padding="8,4" Click="InsertPageNumberFieldButton_Click" />
+            <TextBlock x:Name="MasterEditingStatusText" Margin="12,0" VerticalAlignment="Center" FontWeight="Bold" Foreground="DarkRed" />
+        </StackPanel>
+
         <Border DockPanel.Dock="Left" Width="150" Background="#FFF5F5F5" BorderBrush="#FFCCCCCC" BorderThickness="0,0,1,0">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="ThumbnailPanel" Margin="6" />

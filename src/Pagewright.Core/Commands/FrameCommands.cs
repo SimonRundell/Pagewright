@@ -33,47 +33,51 @@ public sealed class SetFrameBoundsCommand : ICommand
     }
 }
 
-/// <summary>Adds a frame to a page, removing it again on undo.</summary>
+/// <summary>
+/// Adds a frame to a page's or master page's frame list, removing it again on undo. Takes the list
+/// itself rather than a <see cref="Page"/>, so the same command works for editing a <see
+/// cref="MasterPage"/>'s own frames too.
+/// </summary>
 public sealed class AddFrameCommand : ICommand
 {
-    private readonly Page _page;
+    private readonly List<Frame> _frames;
     private readonly Frame _frame;
 
     public string Description => "Add frame";
 
-    public AddFrameCommand(Page page, Frame frame)
+    public AddFrameCommand(List<Frame> frames, Frame frame)
     {
-        _page = page;
+        _frames = frames;
         _frame = frame;
     }
 
-    public void Execute() => _page.Frames.Add(_frame);
+    public void Execute() => _frames.Add(_frame);
 
-    public void Undo() => _page.Frames.Remove(_frame);
+    public void Undo() => _frames.Remove(_frame);
 }
 
-/// <summary>Removes a frame from a page, restoring it at its original index on undo.</summary>
+/// <summary>Removes a frame from a page's or master page's frame list, restoring it at its original index on undo.</summary>
 public sealed class DeleteFrameCommand : ICommand
 {
-    private readonly Page _page;
+    private readonly List<Frame> _frames;
     private readonly Frame _frame;
     private int _index;
 
     public string Description => "Delete frame";
 
-    public DeleteFrameCommand(Page page, Frame frame)
+    public DeleteFrameCommand(List<Frame> frames, Frame frame)
     {
-        _page = page;
+        _frames = frames;
         _frame = frame;
     }
 
     public void Execute()
     {
-        _index = _page.Frames.IndexOf(_frame);
-        _page.Frames.Remove(_frame);
+        _index = _frames.IndexOf(_frame);
+        _frames.Remove(_frame);
     }
 
-    public void Undo() => _page.Frames.Insert(Math.Clamp(_index, 0, _page.Frames.Count), _frame);
+    public void Undo() => _frames.Insert(Math.Clamp(_index, 0, _frames.Count), _frame);
 }
 
 /// <summary>

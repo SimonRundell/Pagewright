@@ -62,6 +62,9 @@ public partial class MainWindow : Window
     private const double SnapToleranceScreenPx = 6;
     private const double GuideOffPageMarginPt = 20;
 
+    private MasterPage? _editingMaster;
+    private bool _suppressMasterControlsEvent;
+
     private const double HandleScreenPx = 8;
     private const double MinFrameSizePt = 4;
 
@@ -100,9 +103,17 @@ public partial class MainWindow : Window
         RebuildThumbnails();
         RebuildReportPanels();
         RefreshPageSizeCombo();
+        RefreshPageMasterCombo();
     }
 
     private Page CurrentPage => _publication.Pages[_pageIndex];
+
+    /// <summary>
+    /// The frame list every selection/drag/add/delete/z-order operation actually targets — the
+    /// current page's own frames normally, or a master page's frames while <see cref="_editingMaster"/>
+    /// is set, so editing a master reuses this entire machinery rather than duplicating it.
+    /// </summary>
+    private List<Frame> CurrentFrames => _editingMaster?.Frames ?? CurrentPage.Frames;
 
     private void SkCanvas_PaintSurface(object? sender, SKPaintSurfaceEventArgs e)
     {
@@ -114,22 +125,30 @@ public partial class MainWindow : Window
         canvas.Clear(new SKColor(0x80, 0x80, 0x80));
         canvas.Save();
         canvas.Scale(scale);
-        _renderer.Render(canvas, _publication, CurrentPage);
 
-        foreach (var overflowed in _renderer.LastOverflowedFrames)
+        if (_editingMaster is { } master)
         {
-            DrawOverflowIndicator(canvas, overflowed, scale);
+            _renderer.RenderMasterPage(canvas, _publication, master);
         }
-
-        foreach (var guide in CurrentPage.Guides)
+        else
         {
-            DrawGuide(canvas, guide, scale);
+            _renderer.Render(canvas, _publication, CurrentPage);
+
+            foreach (var overflowed in _renderer.LastOverflowedFrames)
+            {
+                DrawOverflowIndicator(canvas, overflowed, scale);
+            }
+
+            foreach (var guide in CurrentPage.Guides)
+            {
+                DrawGuide(canvas, guide, scale);
+            }
         }
 
         var drawHandles = _selectedFrames.Count == 1;
         foreach (var frame in _selectedFrames)
         {
-            if (frame != _editingFrame && CurrentPage.Frames.Contains(frame))
+            if (frame != _editingFrame && CurrentFrames.Contains(frame))
             {
                 DrawSelectionOverlay(canvas, frame, scale, drawHandles, _cropMode && frame is PictureFrame);
             }
@@ -140,7 +159,7 @@ public partial class MainWindow : Window
             DrawMarqueeOverlay(canvas, scale);
         }
 
-        if (_editingFrame is not null && CurrentPage.Frames.Contains(_editingFrame))
+        if (_editingFrame is not null && CurrentFrames.Contains(_editingFrame))
         {
             DrawTextCaret(canvas, _editingFrame, scale);
         }
@@ -184,6 +203,8 @@ public partial class MainWindow : Window
         _selectedFrames.Clear();
         _editingFrame = null;
         _textEditBeforeSnapshot = null;
+        _editingMaster = null;
+        RefreshMasterEditingState();
         _commandManager.Reset();
         UpdatePageIndicator();
         RebuildThumbnails();
@@ -218,6 +239,8 @@ public partial class MainWindow : Window
         _selectedFrames.Clear();
         _editingFrame = null;
         _textEditBeforeSnapshot = null;
+        _editingMaster = null;
+        RefreshMasterEditingState();
         _commandManager.Reset();
         UpdatePageIndicator();
         RebuildThumbnails();
@@ -262,7 +285,11 @@ public partial class MainWindow : Window
         }
     }
 
-    private void UpdatePageIndicator() => PageIndicatorText.Text = $"page {_pageIndex + 1} / {_publication.Pages.Count}";
+    private void UpdatePageIndicator()
+    {
+        PageIndicatorText.Text = $"page {_pageIndex + 1} / {_publication.Pages.Count}";
+        RefreshPageMasterCombo();
+    }
 
     // --- page management (DESIGN.md section 9 phase 2) ---------------------------------------------
 
@@ -328,6 +355,156 @@ public partial class MainWindow : Window
         _selectedFrames.Clear();
         UpdatePageIndicator();
         RebuildThumbnails();
+    }
+
+    // --- master pages (DESIGN.md section 9 phase 2) -------------------------------------------------
+
+    /// <summary>The master page named in <see cref="PageMasterCombo"/>'s current selection (index 0 is always "None").</summary>
+    private MasterPage? SelectedMasterPage() =>
+        PageMasterCombo.SelectedIndex > 0 && PageMasterCombo.SelectedIndex - 1 < _publication.MasterPages.Count
+            ? _publication.MasterPages[PageMasterCombo.SelectedIndex - 1]
+            : null;
+
+    /// <summary>Reflects the current page's master assignment without re-triggering <see cref="PageMasterCombo_SelectionChanged"/> — called whenever the page list, the master list, or the current page itself changes.</summary>
+    private void RefreshPageMasterCombo()
+    {
+        _suppressMasterControlsEvent = true;
+        try
+        {
+            PageMasterCombo.ItemsSource = new[] { "None" }.Concat(_publication.MasterPages.Select(m => m.Name)).ToList();
+            var currentId = CurrentPage.MasterPageId;
+            var index = currentId is Guid id ? _publication.MasterPages.FindIndex(m => m.Id == id) : -1;
+            PageMasterCombo.SelectedIndex = index >= 0 ? index + 1 : 0;
+        }
+        finally
+        {
+            _suppressMasterControlsEvent = false;
+        }
+    }
+
+    /// <summary>
+    /// Assigning a master here also sets which master "New master"/"Edit master"/"Delete master" act
+    /// on — there's no separate "just browsing" selection, which keeps this one combo doing one thing
+    /// consistently rather than two different things depending on which button gets pressed next.
+    /// </summary>
+    private void PageMasterCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressMasterControlsEvent)
+        {
+            return;
+        }
+
+        var before = CurrentPage.MasterPageId;
+        var after = SelectedMasterPage()?.Id;
+        if (before == after)
+        {
+            return;
+        }
+
+        CommitTextEdit();
+        _commandManager.Execute(new SetPageMasterCommand(CurrentPage, before, after));
+        RebuildThumbnails();
+    }
+
+    private void NewMasterButton_Click(object sender, RoutedEventArgs e)
+    {
+        CommitTextEdit();
+        var master = new MasterPage { Name = $"Master {(char)('A' + _publication.MasterPages.Count)}" };
+        var before = CurrentPage.MasterPageId;
+        ExecuteAsOne(
+            [new AddMasterPageCommand(_publication, master), new SetPageMasterCommand(CurrentPage, before, master.Id)],
+            "New master page");
+        RefreshPageMasterCombo();
+        RebuildThumbnails();
+    }
+
+    private void DeleteMasterButton_Click(object sender, RoutedEventArgs e)
+    {
+        var master = SelectedMasterPage();
+        if (master is null)
+        {
+            StatusText.Text = "Pick a master page first.";
+            return;
+        }
+
+        if (_publication.Pages.Any(p => p.MasterPageId == master.Id))
+        {
+            StatusText.Text = "Unassign this master from every page before deleting it.";
+            return;
+        }
+
+        if (_editingMaster == master)
+        {
+            _editingMaster = null;
+            RefreshMasterEditingState();
+        }
+
+        _commandManager.Execute(new RemoveMasterPageCommand(_publication, master));
+        RefreshPageMasterCombo();
+    }
+
+    private void EditMasterToggleButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editingMaster is not null)
+        {
+            _editingMaster = null;
+        }
+        else
+        {
+            var master = SelectedMasterPage();
+            if (master is null)
+            {
+                EditMasterToggleButton.IsChecked = false;
+                StatusText.Text = "Pick (or create) a master page first.";
+                return;
+            }
+
+            CommitTextEdit();
+            _selectedFrames.Clear();
+            _editingMaster = master;
+        }
+
+        RefreshMasterEditingState();
+    }
+
+    /// <summary>
+    /// While editing a master, page navigation and page-structure changes are disabled rather than
+    /// silently operating on the wrong surface — a master isn't "on" any one page, so there's no
+    /// sensible page to move to or delete while one is open for editing.
+    /// </summary>
+    private void RefreshMasterEditingState()
+    {
+        var editing = _editingMaster is not null;
+        PrevPageButton.IsEnabled = !editing;
+        NextPageButton.IsEnabled = !editing;
+        ThumbnailPanel.IsEnabled = !editing;
+        AddPageButton.IsEnabled = !editing;
+        DuplicatePageButton.IsEnabled = !editing;
+        DeletePageButton.IsEnabled = !editing;
+        MovePageUpButton.IsEnabled = !editing;
+        MovePageDownButton.IsEnabled = !editing;
+        PageSizeCombo.IsEnabled = !editing;
+        PageMasterCombo.IsEnabled = !editing;
+        NewMasterButton.IsEnabled = !editing;
+        DeleteMasterButton.IsEnabled = !editing;
+        EditMasterToggleButton.IsChecked = editing;
+        MasterEditingStatusText.Text = editing ? $"Editing master \"{_editingMaster!.Name}\" — frames here show on every page using it." : string.Empty;
+    }
+
+    private void InsertPageNumberFieldButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editingFrame is null)
+        {
+            StatusText.Text = "Double-click into a text frame (usually on a master page) first.";
+            return;
+        }
+
+        var story = _publication.Stories[_editingFrame.StoryId];
+        var paragraph = new Paragraph();
+        paragraph.Runs.Add(new Run { IsPageNumberField = true, Text = "#" });
+        story.Paragraphs.Add(paragraph);
+        _caretPosition = new CaretPosition(story.Paragraphs.Count - 1, 1);
+        GrowFrameIfOverflowing(_editingFrame, story);
     }
 
     // ISO sizes first: the default page size here is A4, not Publisher's own US Letter default.
@@ -565,7 +742,7 @@ public partial class MainWindow : Window
         // Resize handles only show, and only apply, for a single-frame selection — scaling several
         // frames together at once is a separate, harder feature (DESIGN.md phase 2's other bullets),
         // left for later rather than half-built here.
-        if (!additive && _selectedFrames.Count == 1 && CurrentPage.Frames.Contains(_selectedFrames[0]))
+        if (!additive && _selectedFrames.Count == 1 && CurrentFrames.Contains(_selectedFrames[0]))
         {
             var handle = HitTestHandle(_selectedFrames[0], point);
             if (handle != DragMode.None)
@@ -811,9 +988,13 @@ public partial class MainWindow : Window
 
     private double SnapTolerancePt() => SnapToleranceScreenPx / Math.Max(GetPageScale(), 0.0001);
 
-    /// <summary>Positions of this page's guides that constrain the given axis — a horizontal guide line constrains Y, a vertical one constrains X.</summary>
+    /// <summary>
+    /// Positions of this page's guides that constrain the given axis — a horizontal guide line
+    /// constrains Y, a vertical one constrains X. Empty while editing a master page: guides belong to
+    /// a real page, not a master, and aren't drawn in that mode either.
+    /// </summary>
     private IEnumerable<double> GuidePositions(bool horizontal) =>
-        CurrentPage.Guides.Where(g => g.IsHorizontal == horizontal).Select(g => g.Position);
+        _editingMaster is not null ? [] : CurrentPage.Guides.Where(g => g.IsHorizontal == horizontal).Select(g => g.Position);
 
     private static double SnapCoordinate(double value, IEnumerable<double> guidePositions, double tolerancePt)
     {
@@ -914,7 +1095,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        foreach (var frame in CurrentPage.Frames)
+        foreach (var frame in CurrentFrames)
         {
             var intersects = frame.X < maxX && frame.X + frame.Width > minX &&
                               frame.Y < maxY && frame.Y + frame.Height > minY;
@@ -932,7 +1113,7 @@ public partial class MainWindow : Window
 
     private void UpdateHoverCursor(SKPoint point)
     {
-        if (_selectedFrames.Count == 1 && CurrentPage.Frames.Contains(_selectedFrames[0]))
+        if (_selectedFrames.Count == 1 && CurrentFrames.Contains(_selectedFrames[0]))
         {
             var handle = HitTestHandle(_selectedFrames[0], point);
             if (handle != DragMode.None)
@@ -962,7 +1143,7 @@ public partial class MainWindow : Window
 
     private Frame? HitTestFrame(SKPoint point)
     {
-        return CurrentPage.Frames.OrderByDescending(f => f.ZOrder).FirstOrDefault(frame => IsInsideFrame(frame, point));
+        return CurrentFrames.OrderByDescending(f => f.ZOrder).FirstOrDefault(frame => IsInsideFrame(frame, point));
     }
 
     private static bool IsInsideFrame(Frame frame, SKPoint point) =>
@@ -972,6 +1153,11 @@ public partial class MainWindow : Window
     /// <summary>Finds a guide within a few screen pixels of the click, if any — checked before frame hit-testing, since a thin guide line is easy to miss if frames always took priority.</summary>
     private Guide? HitTestGuide(SKPoint point)
     {
+        if (_editingMaster is not null)
+        {
+            return null;
+        }
+
         var tolerancePt = SnapTolerancePt();
         foreach (var guide in CurrentPage.Guides)
         {
@@ -1245,7 +1431,7 @@ public partial class MainWindow : Window
 
     private void DeleteSelectedFrames()
     {
-        var commands = _selectedFrames.Select(frame => (ICommand)new DeleteFrameCommand(CurrentPage, frame)).ToList();
+        var commands = _selectedFrames.Select(frame => (ICommand)new DeleteFrameCommand(CurrentFrames, frame)).ToList();
         ExecuteAsOne(commands, "Delete frame");
         _selectedFrames.Clear();
     }
@@ -1265,7 +1451,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        var others = CurrentPage.Frames.Except(_selectedFrames).ToList();
+        var others = CurrentFrames.Except(_selectedFrames).ToList();
         if (others.Count == 0)
         {
             return;
@@ -1336,10 +1522,10 @@ public partial class MainWindow : Window
             Y = (_publication.PageHeightPt - height) / 2,
             Width = width,
             Height = height,
-            ZOrder = CurrentPage.Frames.Count == 0 ? 0 : CurrentPage.Frames.Max(f => f.ZOrder) + 1,
+            ZOrder = CurrentFrames.Count == 0 ? 0 : CurrentFrames.Max(f => f.ZOrder) + 1,
         };
 
-        _commandManager.Execute(new AddFrameCommand(CurrentPage, frame));
+        _commandManager.Execute(new AddFrameCommand(CurrentFrames, frame));
         _selectedFrames.Clear();
         _selectedFrames.Add(frame);
         StatusText.Text = $"Inserted {Path.GetFileName(dialog.FileName)}";

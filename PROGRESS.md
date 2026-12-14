@@ -2,6 +2,61 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Master pages
+
+Third of the four phase 2 areas, in your ordering. The model already had `MasterPage` and
+`Page.MasterPageId`, and `PageRenderer` already drew a page's master frames behind its own — this
+round is the UI to actually create, assign and edit a master, plus the page-number field DESIGN.md
+names alongside it.
+
+**Editing a master reuses the whole page-editing machinery**, rather than duplicating it. Every
+selection/drag/add/delete/z-order operation now targets `CurrentFrames` — the current page's own
+frames normally, or a master page's frames while `_editingMaster` is set. `AddFrameCommand`/
+`DeleteFrameCommand` took a `Page` before; they now take the `List<Frame>` itself, so the same
+commands work on a master's frame list with no duplicate "master version" of each. While editing a
+master, page navigation and the page-management buttons disable themselves (a master isn't "on" any
+one page, so there's no sensible page to move to or delete mid-edit), and a status line names which
+master is open. Guides are unaffected either way — they belong to a real page, not a master, and
+stay out of the picture (literally not drawn, and not hit-testable) while editing one.
+
+**Page master combo** (new toolbar row) does double duty deliberately: selecting a master both
+assigns it to the current page and is the target for "Edit master"/"Delete master" — one combo doing
+one consistent thing, rather than a separate "just browsing" selection that could silently diverge
+from what's assigned. "New master" creates a blank one and assigns it to the current page in one
+undo step. "Delete master" refuses (with a status message, not a confirmation dialog) if any page
+still references it, rather than silently clearing those pages' assignments on delete.
+
+**Page-number field.** New `Run.IsPageNumberField` — when true, `PageRenderer` substitutes the run's
+text with the 1-based number of whichever page is actually being drawn, via a transient clone built
+fresh for each render (`WithPageNumberSubstituted`); the stored story itself is never mutated, since
+the same master gets rendered again with a different number for every other page that uses it.
+"Insert page number field" appends a new paragraph holding just the field to whichever text frame is
+currently being edited — **not** insertion mid-sentence at the caret, which would need the run-
+splitting that the text editor doesn't have yet (that's area 4, still to come). An honest scope cut,
+not a silent one: good enough for a footer's own line, not for "page " + field + " of " + field all
+in one line yet.
+
+### Verification
+
+Build clean, 51/51 tests (7 new: 3 master-page commands' undo/redo, `SetPageMasterCommand`'s, and a
+render test proving the same master shows a different number on two different pages without
+mutating its stored story). Confirmed by screenshot that the new toolbar row renders correctly
+alongside everything else. The click-through check (pressing "New master" and confirming the combo
+picks it up) hit the same synthetic-click unreliability on this toolbar noted in the last two
+entries — landed without effect rather than on the button. Please check live: create a new master,
+edit it (add a shape or text frame, including a page-number field), assign it to a couple of pages,
+confirm each shows the right number and the master's background, and that deleting an in-use master
+is refused until unassigned.
+
+### Next steps
+
+1. Round out text editing, last of the four, next.
+2. Lower priority, unchanged: drag-out-from-ruler guides, grid snap, margin/column guides,
+   hyphenation/mid-word breaking, tabs beyond a fixed 36pt stop, bullets/numbering, drop caps, the
+   font-substitution `.config.json` user-editable table, panning inside a cropped frame, renaming a
+   master page (no UI for it yet — it's named "Master A"/"Master B"/... at creation and stays that),
+   inserting a page-number field mid-sentence rather than as its own paragraph.
+
 ## 2026-12-14 (continued) — Rulers and guides
 
 Second of the four phase 2 areas, in your ordering.
