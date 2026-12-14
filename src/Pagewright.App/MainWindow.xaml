@@ -36,6 +36,22 @@
             <ComboBox x:Name="PageSizeCombo" Width="160" Margin="0,6" VerticalContentAlignment="Center" SelectionChanged="PageSizeCombo_SelectionChanged" />
         </StackPanel>
 
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
+            <Button x:Name="InsertPictureButton" Content="Insert picture..." Margin="6" Padding="8,4" Click="InsertPictureButton_Click" />
+            <Button x:Name="ReplaceImageButton" Content="Replace image..." Margin="6" Padding="8,4" Click="ReplaceImageButton_Click" />
+            <TextBlock Text="Fit:" Margin="12,0,4,0" VerticalAlignment="Center" />
+            <ComboBox x:Name="PictureFitModeCombo" Width="90" Margin="0,6" VerticalContentAlignment="Center" SelectionChanged="PictureFitModeCombo_SelectionChanged">
+                <ComboBoxItem Content="None" />
+                <ComboBoxItem Content="Fill" />
+                <ComboBoxItem Content="Fit" />
+                <ComboBoxItem Content="Stretch" />
+            </ComboBox>
+            <Button x:Name="FlipHorizontalButton" Content="Flip H" Margin="6" Padding="8,4" Click="FlipHorizontalButton_Click" />
+            <Button x:Name="FlipVerticalButton" Content="Flip V" Margin="6" Padding="8,4" Click="FlipVerticalButton_Click" />
+            <ToggleButton x:Name="CropToggleButton" Content="Crop" Margin="6" Padding="8,4" Click="CropToggleButton_Click" />
+            <Button x:Name="ResetCropButton" Content="Reset crop" Margin="6" Padding="8,4" Click="ResetCropButton_Click" />
+        </StackPanel>
+
         <Border DockPanel.Dock="Left" Width="150" Background="#FFF5F5F5" BorderBrush="#FFCCCCCC" BorderThickness="0,0,1,0">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="ThumbnailPanel" Margin="6" />

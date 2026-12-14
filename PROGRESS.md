@@ -2,6 +2,73 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Picture frame editing
+
+First of four phase 2 areas, in the order you asked for (picture frames, then rulers/guides, master
+pages, round out text editing).
+
+**Renderer fix first, before any UI.** `PageRenderer` always stretched a picture frame's whole image
+across its bounds, ignoring `FitMode`/`CropRectangle`/`Flip` entirely — those fields existed on
+`PictureFrame` but nothing read them. New UI to change them would be pointless without this.
+`RenderPicture` now honours all three: `FitMode.None` draws the (cropped) source at its own pixel
+size, `Fill`/`Fit` scale uniformly to cover/contain the frame (letterboxing for `Fit`), `Stretch` is
+the old always-fill behaviour, and `Flip` mirrors around the drawn rect's own centre via a canvas
+transform. Covered by 4 new `PageRendererTests` using a hand-built 80x80 four-quadrant PNG (first
+tried a 2x2 one — too small: Mitchell cubic's blend zone near a colour seam swallowed the whole tiny
+image once magnified, so even "pure corner" sample points came back blended; 40px quadrants leave a
+real pure-colour interior to sample).
+
+**This changes nothing for imported `.pub` files.** Publisher already bakes its own fit into a picture
+frame's bounds when it draws the page — the importer's bounds are exactly where Publisher placed
+the image, which is what plain stretch reproduces. `PubImporter` now stamps `FitMode = Stretch`
+explicitly on every imported `PictureFrame` (the model's own default is `Fit`), so existing corpus
+fidelity is unaffected; `Fit`/`Fill`/`None`/crop only come into play for a frame you insert or
+replace through the new UI.
+
+**New Core:** one `SetPicturePropertiesCommand` (`PictureCommands.cs`) covering replace/fit/flip/crop
+together — they're all "change some of {MediaId, CropRectangle, FitMode, Flip}, undo restores the
+rest," so one command class with a before/after snapshot (`PictureProperties`) beat four near-
+identical ones.
+
+**New toolbar row:** Insert picture… (file dialog, decodes via SkiaSharp for pixel size, defaults to
+`Fit` at a sensible on-page size preserving aspect ratio) / Replace image… (keeps position/size/fit,
+resets crop — a new image's old crop rectangle would frame the wrong thing) / a Fit combo / Flip H /
+Flip V / a Crop toggle / Reset crop. All but Insert are disabled unless exactly one picture frame is
+selected — kept in sync every paint frame (`RefreshPictureControls`, called from the render loop that
+already runs 60×/sec) rather than threaded through every place the selection can change, which would
+be easy to miss one of.
+
+**Crop, the biggest piece:** toggling Crop reuses the exact resize-handle drag already built for
+frames (same hit-testing, same 8 anchors, drawn in orange instead of blue while active) — but the
+frame's own bounds never move; dragging a handle instead changes how much of the source image is
+visible. The drag is read as "fraction of the frame's own box," independent of `FitMode`, then mapped
+onto the current crop rectangle's source pixels, clamped so a dragged edge can't cross its own
+opposite edge or the image's actual bounds (dragging back out towards the full image works; dragging
+past it doesn't invent pixels). Same "mutate live for feedback, revert then commit via one command"
+pattern as frame move/resize/text editing before it.
+
+### Verification
+
+Build clean, 44/44 tests (9 new: 4 renderer fit/crop/flip cases, 1 command test, 4 already covered
+above). Confirmed by screenshot that the new toolbar row lays out correctly and starts with
+everything but Insert disabled, as intended. Did not drive the file dialog or the crop drag live
+myself this round — the file-open dialog has already shown itself unreliable under synthetic
+automation this session (see the page management entry), and a crop drag is a sustained mouse
+gesture, the same category this log has avoided simulating since the early move/resize work. Please
+check live when you're next in VS2026: insert a picture, replace one, cycle the fit modes, flip both
+ways, and specifically the crop handles (drag inward, then drag back out towards the original image,
+then Reset crop, then Ctrl+Z after a crop).
+
+### Next steps
+
+1. Rulers/guides, next per your ordering.
+2. Not done this round: dragging inside a cropped frame to *pan* the image without resizing the crop
+   window (Publisher's own crop mode supports this; here only the handles work); multi-picture
+   batch replace; an "insert" that reuses an existing `MediaItem` instead of always decoding a fresh
+   one (harmless today — duplicate bytes in `.pgw`'s media/ folder, not a correctness issue).
+3. Lower priority, unchanged: hyphenation/mid-word breaking, tabs beyond a fixed 36pt stop,
+   bullets/numbering, drop caps, the font-substitution `.config.json` user-editable table.
+
 ## 2026-12-14 (continued) — Page management
 
 Next phase 2 area, your pick over text editing/picture frames/rulers/master pages. Add/duplicate/

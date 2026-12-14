@@ -96,7 +96,7 @@ public sealed class PageRenderer
                 RenderLine(canvas, line);
                 break;
             case PictureFrame picture:
-                RenderPicturePlaceholder(canvas, publication, picture);
+                RenderPicture(canvas, publication, picture);
                 break;
             case TextFrame text:
                 RenderText(canvas, publication, text);
@@ -160,30 +160,94 @@ public sealed class PageRenderer
         canvas.DrawLine((float)line.StartX, (float)line.StartY, (float)line.EndX, (float)line.EndY, paint);
     }
 
-    /// <summary>Phase 1 placeholder: draws the frame outline and an image icon. Real decoding comes with the import pipeline.</summary>
-    private static void RenderPicturePlaceholder(SKCanvas canvas, Publication publication, PictureFrame picture)
+    /// <summary>
+    /// Draws a picture frame's image respecting its fit mode, crop rectangle and flip (DESIGN.md
+    /// section 9 phase 2's picture frame editing). Every imported .pub frame is stamped Stretch by
+    /// PubImporter — its bounds already encode exactly where Publisher placed the image, so Fit/Fill/
+    /// None/crop only matter for images the user inserts or replaces directly; changing this renderer
+    /// to honour them doesn't change how any imported document looks.
+    /// </summary>
+    private static void RenderPicture(SKCanvas canvas, Publication publication, PictureFrame picture)
     {
         var rect = FrameRect(picture);
 
-        if (publication.Media.TryGetValue(picture.MediaId, out var media) && media.Bytes.Length > 0)
+        if (!publication.Media.TryGetValue(picture.MediaId, out var media) || media.Bytes.Length == 0)
         {
-            using var data = SKData.CreateCopy(media.Bytes);
-            using var bitmap = SKBitmap.Decode(data);
-            if (bitmap is not null)
-            {
-                canvas.Save();
-                canvas.ClipRect(rect);
-                // Mitchell cubic resampling, not the default nearest/bilinear: most embedded media is
-                // downscaled a lot (a full-resolution photo or screenshot into a page-sized frame), and
-                // the fidelity tool (tools/CorpusRunner) showed the default sampling visibly softer/
-                // noisier than Publisher's own PDF output on fine detail (small table text, thin grid
-                // lines) at matching DPI.
-                canvas.DrawBitmap(bitmap, rect, new SKSamplingOptions(SKCubicResampler.Mitchell));
-                canvas.Restore();
-                return;
-            }
+            DrawPicturePlaceholder(canvas, rect);
+            return;
         }
 
+        using var data = SKData.CreateCopy(media.Bytes);
+        using var bitmap = SKBitmap.Decode(data);
+        if (bitmap is null)
+        {
+            DrawPicturePlaceholder(canvas, rect);
+            return;
+        }
+
+        var sourceRect = picture.CropRectangle is { } crop
+            ? SKRect.Create((float)crop.X, (float)crop.Y, (float)crop.Width, (float)crop.Height)
+            : SKRect.Create(0, 0, bitmap.Width, bitmap.Height);
+
+        var destRect = FitRect(rect, sourceRect, picture.FitMode);
+
+        canvas.Save();
+        canvas.ClipRect(rect);
+
+        if (picture.Flip != PictureFlip.None)
+        {
+            canvas.Translate(destRect.MidX, destRect.MidY);
+            canvas.Scale(
+                (picture.Flip & PictureFlip.Horizontal) != 0 ? -1f : 1f,
+                (picture.Flip & PictureFlip.Vertical) != 0 ? -1f : 1f);
+            canvas.Translate(-destRect.MidX, -destRect.MidY);
+        }
+
+        // Mitchell cubic resampling, not the default nearest/bilinear: most embedded media is
+        // downscaled a lot (a full-resolution photo or screenshot into a page-sized frame), and
+        // the fidelity tool (tools/CorpusRunner) showed the default sampling visibly softer/
+        // noisier than Publisher's own PDF output on fine detail (small table text, thin grid
+        // lines) at matching DPI.
+        canvas.DrawBitmap(bitmap, sourceRect, destRect, new SKSamplingOptions(SKCubicResampler.Mitchell));
+        canvas.Restore();
+    }
+
+    /// <summary>Where the (possibly cropped) source rect lands inside the frame, for each <see cref="PictureFitMode"/>.</summary>
+    private static SKRect FitRect(SKRect frameRect, SKRect sourceRect, PictureFitMode fitMode)
+    {
+        if (sourceRect.Width <= 0 || sourceRect.Height <= 0)
+        {
+            return frameRect;
+        }
+
+        switch (fitMode)
+        {
+            case PictureFitMode.None:
+                return SKRect.Create(frameRect.Left, frameRect.Top, sourceRect.Width, sourceRect.Height);
+
+            case PictureFitMode.Fill:
+            {
+                var scale = Math.Max(frameRect.Width / sourceRect.Width, frameRect.Height / sourceRect.Height);
+                return CenteredRect(frameRect, sourceRect.Width * scale, sourceRect.Height * scale);
+            }
+
+            case PictureFitMode.Fit:
+            {
+                var scale = Math.Min(frameRect.Width / sourceRect.Width, frameRect.Height / sourceRect.Height);
+                return CenteredRect(frameRect, sourceRect.Width * scale, sourceRect.Height * scale);
+            }
+
+            case PictureFitMode.Stretch:
+            default:
+                return frameRect;
+        }
+    }
+
+    private static SKRect CenteredRect(SKRect frameRect, float width, float height) =>
+        SKRect.Create(frameRect.MidX - width / 2, frameRect.MidY - height / 2, width, height);
+
+    private static void DrawPicturePlaceholder(SKCanvas canvas, SKRect rect)
+    {
         using var placeholderPaint = new SKPaint { Style = SKPaintStyle.Stroke, Color = SKColors.Gray, StrokeWidth = 1 };
         canvas.DrawRect(rect, placeholderPaint);
         canvas.DrawLine(rect.Left, rect.Top, rect.Right, rect.Bottom, placeholderPaint);

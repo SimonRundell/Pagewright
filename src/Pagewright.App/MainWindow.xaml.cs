@@ -52,6 +52,11 @@ public partial class MainWindow : Window
     private List<Paragraph>? _textEditBeforeSnapshot;
     private double _textEditBeforeHeight;
 
+    private bool _cropMode;
+    private DocRectangle? _cropDragStartRect;
+    private DocRectangle? _cropDragBeforeRectangle;
+    private bool _suppressPictureControlsEvent;
+
     private const double HandleScreenPx = 8;
     private const double MinFrameSizePt = 4;
 
@@ -93,6 +98,8 @@ public partial class MainWindow : Window
         var canvas = e.Surface.Canvas;
         var scale = Math.Min(e.Info.Width / (float)_publication.PageWidthPt, e.Info.Height / (float)_publication.PageHeightPt);
 
+        RefreshPictureControls();
+
         canvas.Clear(new SKColor(0x80, 0x80, 0x80));
         canvas.Save();
         canvas.Scale(scale);
@@ -108,7 +115,7 @@ public partial class MainWindow : Window
         {
             if (frame != _editingFrame && CurrentPage.Frames.Contains(frame))
             {
-                DrawSelectionOverlay(canvas, frame, scale, drawHandles);
+                DrawSelectionOverlay(canvas, frame, scale, drawHandles, _cropMode && frame is PictureFrame);
             }
         }
 
@@ -614,6 +621,24 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (_cropDragStartRect is not null && _selectedFrames[0] is PictureFrame croppedPicture)
+        {
+            var afterCrop = croppedPicture.CropRectangle;
+            var beforeCrop = _cropDragBeforeRectangle;
+            croppedPicture.CropRectangle = beforeCrop;
+
+            if (afterCrop != beforeCrop)
+            {
+                var before = new PictureProperties(croppedPicture.MediaId, beforeCrop, croppedPicture.FitMode, croppedPicture.Flip);
+                _commandManager.Execute(new SetPicturePropertiesCommand(croppedPicture, before, before with { CropRectangle = afterCrop }, "Crop picture"));
+            }
+
+            _dragMode = DragMode.None;
+            _cropDragStartRect = null;
+            _cropDragBeforeRectangle = null;
+            return;
+        }
+
         var commands = new List<ICommand>();
         var description = _dragMode == DragMode.Move ? "Move frame" : "Resize frame";
 
@@ -655,7 +680,20 @@ public partial class MainWindow : Window
         {
             _dragStartBoundsByFrame[frame] = (frame.X, frame.Y, frame.X + frame.Width, frame.Y + frame.Height);
         }
+
+        _cropDragStartRect = null;
+        _cropDragBeforeRectangle = null;
+        if (_cropMode && mode != DragMode.Move && _selectedFrames is [PictureFrame picture])
+        {
+            _cropDragBeforeRectangle = picture.CropRectangle;
+            _cropDragStartRect = picture.CropRectangle ?? FullImageRect(picture);
+        }
     }
+
+    private DocRectangle FullImageRect(PictureFrame picture) =>
+        _publication.Media.TryGetValue(picture.MediaId, out var media)
+            ? new DocRectangle(0, 0, media.PixelWidth, media.PixelHeight)
+            : new DocRectangle(0, 0, 1, 1);
 
     private void ApplyDrag(SKPoint current)
     {
@@ -685,10 +723,50 @@ public partial class MainWindow : Window
         var newRight = MovesRight(_dragMode) ? current.X : r;
         var newBottom = MovesBottom(_dragMode) ? current.Y : b;
 
+        if (_cropDragStartRect is { } startCrop && resizeFrame is PictureFrame picture)
+        {
+            ApplyCropDrag(picture, startCrop, FullImageRect(picture), l, t, r, b, newLeft, newTop, newRight, newBottom);
+            return;
+        }
+
         resizeFrame.X = Math.Min(newLeft, newRight);
         resizeFrame.Width = Math.Max(MinFrameSizePt, Math.Abs(newRight - newLeft));
         resizeFrame.Y = Math.Min(newTop, newBottom);
         resizeFrame.Height = Math.Max(MinFrameSizePt, Math.Abs(newBottom - newTop));
+    }
+
+    /// <summary>
+    /// A handle drag in crop mode: the frame's own bounds never move (<paramref name="l"/>/<paramref name="t"/>/<paramref name="r"/>/<paramref name="b"/> stay put), only how much of the
+    /// source image is visible changes. The drag is expressed as "fraction of the frame's own box" —
+    /// independent of the picture's <see cref="PictureFitMode"/>, which only matters for how the result
+    /// is displayed, not for this — then mapped onto <paramref name="startCrop"/>'s source pixels.
+    /// Unlike frame resize, each dragged edge is clamped so it can't cross its own opposite edge or the
+    /// source image's own bounds — expanding crop widens the visible window back towards the full image, it never invents pixels beyond it.
+    /// </summary>
+    private static void ApplyCropDrag(PictureFrame picture, DocRectangle startCrop, DocRectangle fullImage, double l, double t, double r, double b, double newLeft, double newTop, double newRight, double newBottom)
+    {
+        var frameWidth = r - l;
+        var frameHeight = b - t;
+        if (frameWidth <= 0 || frameHeight <= 0)
+        {
+            return;
+        }
+
+        var scaleX = startCrop.Width / frameWidth;
+        var scaleY = startCrop.Height / frameHeight;
+
+        var cropLeft = startCrop.X + (newLeft - l) * scaleX;
+        var cropRight = startCrop.X + (newRight - l) * scaleX;
+        var cropTop = startCrop.Y + (newTop - t) * scaleY;
+        var cropBottom = startCrop.Y + (newBottom - t) * scaleY;
+
+        const double minCropPx = 1;
+        cropLeft = Math.Clamp(cropLeft, 0, fullImage.Width - minCropPx);
+        cropTop = Math.Clamp(cropTop, 0, fullImage.Height - minCropPx);
+        cropRight = Math.Clamp(cropRight, cropLeft + minCropPx, fullImage.Width);
+        cropBottom = Math.Clamp(cropBottom, cropTop + minCropPx, fullImage.Height);
+
+        picture.CropRectangle = new DocRectangle(cropLeft, cropTop, cropRight - cropLeft, cropBottom - cropTop);
     }
 
     /// <summary>Wraps 0, 1 or several commands as one undo/redo step — a plain command for 1, a <see cref="CompositeCommand"/> for several, nothing for 0.</summary>
@@ -813,7 +891,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Draws the dashed selection outline, plus the 8 resize handles when <paramref name="drawHandles"/> (only for a single-frame selection), in page-point space so they stay the same screen size regardless of page size or window zoom.</summary>
-    private void DrawSelectionOverlay(SKCanvas canvas, Frame frame, float scale, bool drawHandles)
+    private void DrawSelectionOverlay(SKCanvas canvas, Frame frame, float scale, bool drawHandles, bool cropHighlight = false)
     {
         var left = frame.X;
         var top = frame.Y;
@@ -823,7 +901,7 @@ public partial class MainWindow : Window
         using var outline = new SKPaint
         {
             Style = SKPaintStyle.Stroke,
-            Color = SKColors.DodgerBlue,
+            Color = cropHighlight ? SKColors.Orange : SKColors.DodgerBlue,
             StrokeWidth = 1.5f / scale,
             PathEffect = SKPathEffect.CreateDash(new[] { 4f / scale, 3f / scale }, 0),
             IsAntialias = true,
@@ -837,7 +915,7 @@ public partial class MainWindow : Window
 
         var handleSize = HandleScreenPx / scale;
         using var handleFill = new SKPaint { Style = SKPaintStyle.Fill, Color = SKColors.White, IsAntialias = true };
-        using var handleStroke = new SKPaint { Style = SKPaintStyle.Stroke, Color = SKColors.DodgerBlue, StrokeWidth = 1f / scale, IsAntialias = true };
+        using var handleStroke = new SKPaint { Style = SKPaintStyle.Stroke, Color = cropHighlight ? SKColors.Orange : SKColors.DodgerBlue, StrokeWidth = 1f / scale, IsAntialias = true };
 
         foreach (var (_, hx, hy) in GetHandles(left, top, right, bottom))
         {
@@ -1000,6 +1078,196 @@ public partial class MainWindow : Window
         }
 
         ExecuteAsOne(commands, toFront ? "Bring to front" : "Send to back");
+    }
+
+    // --- picture frame editing (DESIGN.md section 9 phase 2) --------------------------------------
+
+    private PictureFrame? SelectedPictureFrame => _selectedFrames is [PictureFrame picture] ? picture : null;
+
+    private const string ImageFileFilter =
+        "Image files (*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tiff)|*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tiff";
+
+    private void InsertPictureButton_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog { Filter = ImageFileFilter };
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        MediaItem media;
+        try
+        {
+            media = DecodeImageFile(dialog.FileName);
+        }
+        catch (Exception ex) when (ex is IOException or NotSupportedException)
+        {
+            MessageBox.Show(this, ex.Message, "Couldn't open image", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        _publication.Media[media.Id] = media;
+
+        // Default size: fit within a reasonable on-page footprint without distorting the image's own
+        // aspect ratio, rather than always inserting at its full (often far too large) pixel size.
+        const double maxInsertWidthPt = 200;
+        var scale = media.PixelWidth > maxInsertWidthPt ? maxInsertWidthPt / media.PixelWidth : 1;
+        var width = media.PixelWidth * scale;
+        var height = media.PixelHeight * scale;
+
+        var frame = new PictureFrame
+        {
+            MediaId = media.Id,
+            X = (_publication.PageWidthPt - width) / 2,
+            Y = (_publication.PageHeightPt - height) / 2,
+            Width = width,
+            Height = height,
+            ZOrder = CurrentPage.Frames.Count == 0 ? 0 : CurrentPage.Frames.Max(f => f.ZOrder) + 1,
+        };
+
+        _commandManager.Execute(new AddFrameCommand(CurrentPage, frame));
+        _selectedFrames.Clear();
+        _selectedFrames.Add(frame);
+        StatusText.Text = $"Inserted {Path.GetFileName(dialog.FileName)}";
+    }
+
+    private void ReplaceImageButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedPictureFrame is not { } frame)
+        {
+            StatusText.Text = "Select a picture frame first.";
+            return;
+        }
+
+        var dialog = new OpenFileDialog { Filter = ImageFileFilter };
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        MediaItem media;
+        try
+        {
+            media = DecodeImageFile(dialog.FileName);
+        }
+        catch (Exception ex) when (ex is IOException or NotSupportedException)
+        {
+            MessageBox.Show(this, ex.Message, "Couldn't open image", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        _publication.Media[media.Id] = media;
+
+        var before = PictureProperties.From(frame);
+        // A new image resets any crop — the old crop rectangle was in the old image's own pixel
+        // space, and would frame the wrong thing (or fall outside the new image) otherwise.
+        var after = before with { MediaId = media.Id, CropRectangle = null };
+        _commandManager.Execute(new SetPicturePropertiesCommand(frame, before, after, "Replace image"));
+        StatusText.Text = $"Replaced with {Path.GetFileName(dialog.FileName)}";
+    }
+
+    private static MediaItem DecodeImageFile(string path)
+    {
+        var bytes = File.ReadAllBytes(path);
+        using var data = SKData.CreateCopy(bytes);
+        using var bitmap = SKBitmap.Decode(data) ?? throw new NotSupportedException($"{Path.GetFileName(path)} isn't a supported image format.");
+
+        var mimeType = Path.GetExtension(path).ToLowerInvariant() switch
+        {
+            ".png" => "image/png",
+            ".jpg" or ".jpeg" => "image/jpeg",
+            ".gif" => "image/gif",
+            ".bmp" => "image/bmp",
+            ".tiff" => "image/tiff",
+            _ => "application/octet-stream",
+        };
+
+        return new MediaItem { MimeType = mimeType, Bytes = bytes, PixelWidth = bitmap.Width, PixelHeight = bitmap.Height };
+    }
+
+    private void PictureFitModeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressPictureControlsEvent || SelectedPictureFrame is not { } frame || PictureFitModeCombo.SelectedIndex < 0)
+        {
+            return;
+        }
+
+        var fitMode = (PictureFitMode)PictureFitModeCombo.SelectedIndex;
+        if (fitMode == frame.FitMode)
+        {
+            return;
+        }
+
+        var before = PictureProperties.From(frame);
+        _commandManager.Execute(new SetPicturePropertiesCommand(frame, before, before with { FitMode = fitMode }, "Change picture fit"));
+    }
+
+    private void FlipHorizontalButton_Click(object sender, RoutedEventArgs e) => ApplyFlip(PictureFlip.Horizontal);
+
+    private void FlipVerticalButton_Click(object sender, RoutedEventArgs e) => ApplyFlip(PictureFlip.Vertical);
+
+    private void ApplyFlip(PictureFlip axis)
+    {
+        if (SelectedPictureFrame is not { } frame)
+        {
+            StatusText.Text = "Select a picture frame first.";
+            return;
+        }
+
+        var before = PictureProperties.From(frame);
+        _commandManager.Execute(new SetPicturePropertiesCommand(frame, before, before with { Flip = before.Flip ^ axis }, "Flip picture"));
+    }
+
+    private void CropToggleButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedPictureFrame is null)
+        {
+            CropToggleButton.IsChecked = false;
+            StatusText.Text = "Select a picture frame first.";
+            return;
+        }
+
+        _cropMode = CropToggleButton.IsChecked == true;
+    }
+
+    private void ResetCropButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedPictureFrame is not { } frame || frame.CropRectangle is null)
+        {
+            return;
+        }
+
+        var before = PictureProperties.From(frame);
+        _commandManager.Execute(new SetPicturePropertiesCommand(frame, before, before with { CropRectangle = null }, "Reset crop"));
+    }
+
+    /// <summary>
+    /// Keeps the fit-mode combo and crop toggle in step with the current selection — called once per
+    /// paint (SkCanvas_PaintSurface already runs every frame) rather than threaded through every one
+    /// of the several places <see cref="_selectedFrames"/> changes, which would be easy to miss one of.
+    /// </summary>
+    private void RefreshPictureControls()
+    {
+        var frame = SelectedPictureFrame;
+        var enabled = frame is not null;
+
+        ReplaceImageButton.IsEnabled = enabled;
+        PictureFitModeCombo.IsEnabled = enabled;
+        FlipHorizontalButton.IsEnabled = enabled;
+        FlipVerticalButton.IsEnabled = enabled;
+        CropToggleButton.IsEnabled = enabled;
+        ResetCropButton.IsEnabled = enabled;
+
+        if (frame is null)
+        {
+            _cropMode = false;
+            CropToggleButton.IsChecked = false;
+            return;
+        }
+
+        _suppressPictureControlsEvent = true;
+        PictureFitModeCombo.SelectedIndex = (int)frame.FitMode;
+        _suppressPictureControlsEvent = false;
     }
 
     // --- in-place text editing (DESIGN.md section 9 phase 2) --------------------------------------

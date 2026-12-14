@@ -94,4 +94,22 @@ public class CommandManagerTests
         manager.Redo();
         Assert.Equal("Hello world", story.Paragraphs[0].PlainText);
     }
+
+    [Fact]
+    public void SetPicturePropertiesCommand_UndoRestoresMediaCropFitAndFlip()
+    {
+        var frame = new PictureFrame { MediaId = Guid.NewGuid(), FitMode = PictureFitMode.Fit, Flip = PictureFlip.None };
+        var before = PictureProperties.From(frame);
+        var newMediaId = Guid.NewGuid();
+        var after = new PictureProperties(newMediaId, new DocRectangle(1, 2, 3, 4), PictureFitMode.Fill, PictureFlip.Horizontal);
+
+        var manager = new CommandManager();
+        manager.Execute(new SetPicturePropertiesCommand(frame, before, after));
+        Assert.Equal((newMediaId, PictureFitMode.Fill, PictureFlip.Horizontal), (frame.MediaId, frame.FitMode, frame.Flip));
+        Assert.Equal(new DocRectangle(1, 2, 3, 4), frame.CropRectangle);
+
+        manager.Undo();
+        Assert.Equal(before, PictureProperties.From(frame));
+        Assert.Null(frame.CropRectangle);
+    }
 }

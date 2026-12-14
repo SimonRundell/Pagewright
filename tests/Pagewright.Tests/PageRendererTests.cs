@@ -77,6 +77,101 @@ public class PageRendererTests
         Assert.DoesNotContain(roomy, renderer.LastOverflowedFrames);
     }
 
+    // 40px quadrants, not 1px: RenderPicture's Mitchell cubic resampling blends several source texels
+    // near any colour seam, so a 2x2px fixture would never sample pure colour anywhere once magnified —
+    // 40px quadrants leave a large pure-colour interior safely away from every seam to sample.
+    private const int QuadrantPx = 40;
+
+    /// <summary>An 80x80px image, one flat colour per 40px quadrant, as PNG bytes.</summary>
+    private static byte[] FourQuadrantPng()
+    {
+        using var bitmap = new SKBitmap(QuadrantPx * 2, QuadrantPx * 2);
+        using (var canvas = new SKCanvas(bitmap))
+        {
+            canvas.Clear(SKColors.Red);
+            canvas.DrawRect(SKRect.Create(QuadrantPx, 0, QuadrantPx, QuadrantPx), new SKPaint { Color = SKColors.Lime });
+            canvas.DrawRect(SKRect.Create(0, QuadrantPx, QuadrantPx, QuadrantPx), new SKPaint { Color = SKColors.Blue });
+            canvas.DrawRect(SKRect.Create(QuadrantPx, QuadrantPx, QuadrantPx, QuadrantPx), new SKPaint { Color = SKColors.Yellow });
+        }
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+        return data.ToArray();
+    }
+
+    private static (Publication Publication, Page Page, PictureFrame Frame) MakePicturePublication(double frameWidth, double frameHeight, PictureFitMode fitMode)
+    {
+        var publication = new Publication { PageWidthPt = 200, PageHeightPt = 200 };
+        var media = new MediaItem { MimeType = "image/png", Bytes = FourQuadrantPng(), PixelWidth = QuadrantPx * 2, PixelHeight = QuadrantPx * 2 };
+        publication.Media[media.Id] = media;
+
+        var frame = new PictureFrame { MediaId = media.Id, X = 10, Y = 10, Width = frameWidth, Height = frameHeight, FitMode = fitMode };
+        var page = new Page();
+        page.Frames.Add(frame);
+        publication.Pages.Add(page);
+        return (publication, page, frame);
+    }
+
+    [Fact]
+    public void RenderPicture_FitMode_Stretch_FillsTheWholeFrameRect()
+    {
+        var (publication, page, _) = MakePicturePublication(frameWidth: 100, frameHeight: 50, fitMode: PictureFitMode.Stretch);
+
+        using var surface = SKSurface.Create(new SKImageInfo(200, 200));
+        new PageRenderer().Render(surface.Canvas, publication, page);
+        using var pixmap = surface.Snapshot().PeekPixels();
+
+        // Stretched across a 100x50 frame: every corner of the frame rect is covered by the image.
+        Assert.Equal(SKColors.Red, pixmap.GetPixelColor(12, 12));
+        Assert.Equal(SKColors.Lime, pixmap.GetPixelColor(108, 12));
+        Assert.Equal(SKColors.Blue, pixmap.GetPixelColor(12, 58));
+        Assert.Equal(SKColors.Yellow, pixmap.GetPixelColor(108, 58));
+    }
+
+    [Fact]
+    public void RenderPicture_FitMode_Fit_LetterboxesInsteadOfFillingAWiderFrame()
+    {
+        // A square (1:1) image in a much wider (4:1) frame: Fit keeps it square and centred, so the
+        // frame's own far-left/right columns stay background white, unlike Stretch.
+        var (publication, page, _) = MakePicturePublication(frameWidth: 160, frameHeight: 40, fitMode: PictureFitMode.Fit);
+
+        using var surface = SKSurface.Create(new SKImageInfo(200, 200));
+        new PageRenderer().Render(surface.Canvas, publication, page);
+        using var pixmap = surface.Snapshot().PeekPixels();
+
+        Assert.Equal(SKColors.White, pixmap.GetPixelColor(12, 30));
+        // Centre of the fitted image's red quadrant: (70,10)-(110,50) destRect, quadrant seam at (90,30).
+        Assert.Equal(SKColors.Red, pixmap.GetPixelColor(80, 20));
+    }
+
+    [Fact]
+    public void RenderPicture_CropRectangle_ShowsOnlyTheCroppedQuadrant()
+    {
+        var (publication, page, frame) = MakePicturePublication(frameWidth: 100, frameHeight: 100, fitMode: PictureFitMode.Stretch);
+        frame.CropRectangle = new DocRectangle(0, 0, QuadrantPx, QuadrantPx); // top-left quadrant only: solid red, no seam in the cropped source at all.
+
+        using var surface = SKSurface.Create(new SKImageInfo(200, 200));
+        new PageRenderer().Render(surface.Canvas, publication, page);
+        using var pixmap = surface.Snapshot().PeekPixels();
+
+        Assert.Equal(SKColors.Red, pixmap.GetPixelColor(30, 30));
+        Assert.Equal(SKColors.Red, pixmap.GetPixelColor(80, 80));
+    }
+
+    [Fact]
+    public void RenderPicture_FlipHorizontal_MirrorsLeftAndRight()
+    {
+        var (publication, page, frame) = MakePicturePublication(frameWidth: 100, frameHeight: 100, fitMode: PictureFitMode.Stretch);
+        frame.Flip = PictureFlip.Horizontal;
+
+        using var surface = SKSurface.Create(new SKImageInfo(200, 200));
+        new PageRenderer().Render(surface.Canvas, publication, page);
+        using var pixmap = surface.Snapshot().PeekPixels();
+
+        // Unflipped, (30,30) would be Red (top-left) and (90,30) Lime (top-right) — flipped, swapped.
+        Assert.Equal(SKColors.Lime, pixmap.GetPixelColor(30, 30));
+        Assert.Equal(SKColors.Red, pixmap.GetPixelColor(90, 30));
+    }
+
     [Fact]
     public void PdfExporter_Export_ProducesNonEmptyFile()
     {

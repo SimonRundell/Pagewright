@@ -207,6 +207,10 @@ public static class PubImporter
                     Y = bounds.Y,
                     Width = bounds.Width,
                     Height = bounds.Height,
+                    // Publisher already baked its own fit into these bounds when it drew the frame —
+                    // stretching the whole image across them, not the model's own Fit default, is
+                    // what reproduces that (DESIGN.md section 9 phase 2's picture frame editing).
+                    FitMode = PictureFitMode.Stretch,
                 });
                 return;
             }
