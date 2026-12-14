@@ -2,6 +2,122 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Shapes and lines: insert, fill, outline, colour swatches (paused here, unverified live)
+
+Session paused here for the night before any live verification — this entry exists so the next session
+can pick straight back up at the Verification section below, same as the text-editing entry earlier
+today paused the same way.
+
+DESIGN.md's "Shapes and lines with fill and outline. Colour picker with document swatches." The model
+(`ShapeFrame`, `LineFrame`, `Fill`, `Line`) and the renderer already handled all of this; nothing in
+the UI had ever created or edited one.
+
+**Insert menu** gains Shape (Rectangle/Rounded Rectangle/Ellipse/Triangle) and Line, the same "centred
+default, select it, done" pattern as Insert text frame/picture. Picked up a pre-existing rendering gap
+along the way: `PresetShapeKind.Triangle` fell through to a plain rectangle in `PageRenderer` — fine
+while nothing could insert one, not fine once the menu was about to offer it as a choice. Added
+`TrianglePath`, covered by a new render test sampling a point inside the triangle against one inside
+the bounding rect but outside the triangle (the corner the old rectangle fallback would have filled).
+
+**This exposed a real, previously-unreachable bug**: nothing kept a `LineFrame`'s `StartX/StartY/EndX/
+EndY` in sync with its `X/Y/Width/Height` bounding box during move or resize — harmless while no line
+could exist via the UI, immediately obvious (a line that doesn't follow the cursor) the moment one
+could. Fixed in three places: `ApplyDrag`'s Move branch now shifts the endpoints by the same (dx, dy)
+as the box; its Resize branch remaps them to the same fractional position within the new box they held
+in the old one (exact for the corner handles, which is how the default inserted line is oriented;
+approximate but not broken for the edge handles); and a new `SetLineBoundsCommand` (alongside the
+existing `SetFrameBoundsCommand`) carries both the box and the endpoints together through undo, since
+restoring one without the other would leave them visibly out of sync after a Ctrl+Z. Align and
+Distribute route through a new shared `TranslateFrameCommand` helper for the same reason — both are
+pure translations, so the endpoint fix there is just "apply the same (dx, dy)," no fraction math
+needed.
+
+**Fill and outline editing**: a new context row (shown only while a single shape or line is selected,
+same `RefreshPictureControls` per-paint-frame pattern as the picture-tools row) with a Fill visibility
+checkbox + colour combo (hidden for a line, which has no fill), and an Outline visibility checkbox +
+colour combo + weight combo. New `FrameAppearance`/`SetFrameAppearanceCommand` in Core — one snapshot
+command for the handful of fields that change together, same shape as `PictureProperties`.
+
+**Colour picker with document swatches**: the two colour combos show a quick palette (`ColorSwatch`,
+a name + brush + optional `DocColor`) as a dropdown of actual colour squares, not a text list — the
+document's own named colour-scheme roles first if `Publication.ColorScheme` is set (nothing populates
+it yet, so this is forward-compatible rather than exercised today — a real "document swatches" feature
+needs the importer or a scheme picker to actually fill it in, out of scope here), then a small fixed
+default palette, then "More colours..." opening the native `ColorDialog` (WPF has none of its own) —
+seeded with the same swatches as its own custom-colors row, parented to the main window's real HWND so
+it doesn't end up unparented behind it. Needed `UseWindowsForms` in the csproj for the one dialog;
+that in turn auto-adds a `global using System.Windows.Forms` that collides with WPF's own
+`Application`/`Cursor`/`MouseEventArgs`/`KeyEventArgs`/`Point` across the whole project, so that
+implicit using (and `System.Drawing`'s) is explicitly removed, with the one WinForms/GDI+ type actually
+used referenced fully-qualified at its single call site.
+
+Deliberately not done: Shadow editing (not named in this DESIGN.md bullet, only Fill/Line are);
+per-endpoint drag handles for a line (Publisher shows 2 handles on a line, not the generic 8-handle
+box this reuses — correct for the common corner-to-corner case, a genuine but smaller gap for the
+edge handles, noted above rather than silently left); `PresetShapeKind.Line`/`Arrow` as distinct
+*shape* presets (separate from the dedicated `LineFrame` type, their intended distinct meaning isn't
+clear from the model alone, left alone rather than guessed at).
+
+### Verification
+
+Build clean, 70/70 tests (2 new: `SetLineBoundsCommand`/`SetFrameAppearanceCommand` undo/redo in
+`CommandManagerTests`; 1 new: the Triangle render test above). **Nothing in this entry has been run in
+the app yet** — the very next thing to do next session, before writing any more code here: insert each
+shape kind and a line, drag/resize a line (including checking it doesn't separate from its selection
+box), toggle fill/outline visibility, pick colours from the swatch combo and via "More colours...",
+change outline weight, and Ctrl+Z after each.
+
+### Next steps
+
+1. Live-verify everything above in the running app (see Verification) before touching more code.
+2. Once verified, this closes DESIGN.md's shapes/lines bullet — worth a decision on what's next.
+3. Known limits, lower priority, unchanged: PageUp/PageDown just landed; empty paragraphs unreachable
+   by mouse/Up-Down, Ctrl+Left/Right word jump, plain-text-only clipboard, per-run (not uniform)
+   Bold/Italic toggling, drag-out-from-ruler guides, grid snap, margin/column guides, hyphenation/
+   mid-word breaking, tabs beyond a fixed 36pt stop, bullets/numbering, drop caps, the
+   font-substitution `.config.json` user-editable table, renaming a master page, inserting a
+   page-number field mid-sentence, per-endpoint line handles, a real document colour-scheme feature
+   (something that actually populates `Publication.ColorScheme`).
+
+## 2026-12-14 (continued) — PageUp/PageDown in text editing
+
+The one item the text-editing round-out entry flagged as out of scope, picked up now on its own.
+
+**`MoveCaretVertical`'s line-index-and-affinity core (from the earlier B1/B2/B3 fixes) is now shared**
+via a new `MoveCaretByLineCount(frame, story, caret, lineDelta, layout)` — Up/Down call it with
+`lineDelta = ±1`, same as before; a new `MoveCaretByPage` calls it with `lineDelta = ±pageLineCount`.
+Nothing about the line-affinity/desired-column machinery needed to change, since it was already
+expressed in terms of "how many lines away," not hardcoded to exactly one.
+
+**What counts as "a page"**, since text frames here don't scroll (the whole frame — or whatever fits
+before it overflows — is always fully in view, there's no separate viewport height to measure):
+`PageLineCount` takes however many lines fit in the frame's own content height, at the average line
+spacing its own layout actually used (`(lastLine.Top - firstLine.Top) / (lineCount - 1)`), with a floor
+of 1 so a short frame's Page Up/Down still moves instead of doing nothing. This is the adapted meaning
+of Page Up/Down for a non-scrolling frame, not the "half/full screen of a scrolling document" meaning —
+named explicitly since there's no viewport here for the usual meaning to even apply to.
+
+Up/Down/PageUp/PageDown now share the same "manage your own column and line affinity, don't reset on
+every other key" exception in `HandleTextEditKey` that previously only listed Up/Down.
+
+### Verification
+
+Build clean, 67/67 tests (none new — this is WPF caret-movement code in `MainWindow.xaml.cs`, same
+"not practically unit-testable without a running Dispatcher" category as the rest of this area; the
+line-index-and-affinity logic it reuses was already covered when Up/Down were fixed). Not yet
+live-verified — check PageUp/PageDown on a frame with more lines than fit at once, and on one short
+enough that everything's already visible (should jump straight to the first/last line, not get stuck).
+
+### Next steps
+
+1. Live-verify the above.
+2. Known limits, lower priority, unchanged: empty paragraphs unreachable by mouse/Up-Down,
+   Ctrl+Left/Right word jump, plain-text-only clipboard, per-run (not uniform) Bold/Italic toggling,
+   drag-out-from-ruler guides, grid snap, margin/column guides, hyphenation/mid-word breaking, tabs
+   beyond a fixed 36pt stop, bullets/numbering, drop caps, the font-substitution `.config.json`
+   user-editable table, renaming a master page, inserting a page-number field mid-sentence, shapes/
+   lines editing (fill/outline/colour picker).
+
 ## 2026-12-14 (continued) — Finish the selection bullet: rotate, group, align, distribute
 
 Closes out DESIGN.md's phase 2 selection bullet (select/move/resize/z-order already existed; rotate,

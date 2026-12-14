@@ -91,6 +91,44 @@ public class CommandManagerTests
     }
 
     [Fact]
+    public void SetLineBoundsCommand_UndoRestoresBoundsAndEndpointsTogether()
+    {
+        var frame = new LineFrame { X = 0, Y = 0, Width = 100, Height = 50, StartX = 0, StartY = 0, EndX = 100, EndY = 50 };
+        var manager = new CommandManager();
+
+        manager.Execute(new SetLineBoundsCommand(frame, 10, 20, 200, 100, 10, 20, 210, 120));
+        Assert.Equal((10, 20, 200, 100, 10, 20, 210, 120), (frame.X, frame.Y, frame.Width, frame.Height, frame.StartX, frame.StartY, frame.EndX, frame.EndY));
+
+        manager.Undo();
+        Assert.Equal((0, 0, 100, 50, 0, 0, 100, 50), (frame.X, frame.Y, frame.Width, frame.Height, frame.StartX, frame.StartY, frame.EndX, frame.EndY));
+    }
+
+    [Fact]
+    public void SetFrameAppearanceCommand_UndoRestoresFillAndOutline()
+    {
+        var frame = new ShapeFrame();
+        frame.Fill.IsVisible = true;
+        frame.Fill.Color = DocColor.White;
+        frame.Line.IsVisible = false;
+        frame.Line.Color = DocColor.Black;
+        frame.Line.Weight = 1;
+        var before = FrameAppearance.From(frame);
+
+        var manager = new CommandManager();
+        var after = before with { FillColor = new DocColor(255, 0, 0), LineVisible = true, LineWeight = 3 };
+        manager.Execute(new SetFrameAppearanceCommand(frame, before, after));
+
+        Assert.Equal(new DocColor(255, 0, 0), frame.Fill.Color);
+        Assert.True(frame.Line.IsVisible);
+        Assert.Equal(3, frame.Line.Weight);
+
+        manager.Undo();
+        Assert.Equal(DocColor.White, frame.Fill.Color);
+        Assert.False(frame.Line.IsVisible);
+        Assert.Equal(1, frame.Line.Weight);
+    }
+
+    [Fact]
     public void SetFrameGroupCommand_UndoRestoresPreviousGroupId()
     {
         var frame = new ShapeFrame();

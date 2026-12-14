@@ -34,6 +34,47 @@ public sealed class SetFrameBoundsCommand : ICommand
 }
 
 /// <summary>
+/// Like <see cref="SetFrameBoundsCommand"/>, but also restores a <see cref="LineFrame"/>'s endpoints.
+/// Unlike every other frame type, a line's visual extent is its <see cref="LineFrame.StartX"/>/
+/// <see cref="LineFrame.EndX"/> points, not its X/Y/Width/Height bounding box alone — the box only
+/// exists for hit-testing and the selection overlay, same as any other frame. Without restoring the
+/// endpoints together with the box, an undo would snap the box back but leave the rendered line
+/// wherever it last was.
+/// </summary>
+public sealed class SetLineBoundsCommand : ICommand
+{
+    private readonly LineFrame _frame;
+    private readonly (double X, double Y, double Width, double Height, double StartX, double StartY, double EndX, double EndY) _oldBounds;
+    private readonly (double X, double Y, double Width, double Height, double StartX, double StartY, double EndX, double EndY) _newBounds;
+
+    public string Description { get; }
+
+    public SetLineBoundsCommand(LineFrame frame, double x, double y, double width, double height, double startX, double startY, double endX, double endY, string description = "Move or resize")
+    {
+        _frame = frame;
+        _oldBounds = (frame.X, frame.Y, frame.Width, frame.Height, frame.StartX, frame.StartY, frame.EndX, frame.EndY);
+        _newBounds = (x, y, width, height, startX, startY, endX, endY);
+        Description = description;
+    }
+
+    public void Execute() => Apply(_newBounds);
+
+    public void Undo() => Apply(_oldBounds);
+
+    private void Apply((double X, double Y, double Width, double Height, double StartX, double StartY, double EndX, double EndY) bounds)
+    {
+        _frame.X = bounds.X;
+        _frame.Y = bounds.Y;
+        _frame.Width = bounds.Width;
+        _frame.Height = bounds.Height;
+        _frame.StartX = bounds.StartX;
+        _frame.StartY = bounds.StartY;
+        _frame.EndX = bounds.EndX;
+        _frame.EndY = bounds.EndY;
+    }
+}
+
+/// <summary>
 /// Adds a frame to a page's or master page's frame list, removing it again on undo. Takes the list
 /// itself rather than a <see cref="Page"/>, so the same command works for editing a <see
 /// cref="MasterPage"/>'s own frames too.
@@ -177,4 +218,46 @@ public sealed class SetFrameGroupCommand : ICommand
     public void Execute() => _frame.GroupId = _newGroupId;
 
     public void Undo() => _frame.GroupId = _oldGroupId;
+}
+
+/// <summary>
+/// Fill/outline appearance as a flat snapshot for undo — mirrors <c>PictureProperties</c>' "snapshot
+/// the handful of fields that change together" shape. Every <see cref="Frame"/> carries a
+/// <see cref="Frame.Fill"/> and <see cref="Frame.Line"/>, so this works for a <see cref="ShapeFrame"/>'s
+/// fill-and-outline or a <see cref="LineFrame"/>'s outline-only editing alike.
+/// </summary>
+public readonly record struct FrameAppearance(bool FillVisible, DocColor FillColor, bool LineVisible, DocColor LineColor, double LineWeight)
+{
+    public static FrameAppearance From(Frame frame) =>
+        new(frame.Fill.IsVisible, frame.Fill.Color, frame.Line.IsVisible, frame.Line.Color, frame.Line.Weight);
+}
+
+public sealed class SetFrameAppearanceCommand : ICommand
+{
+    private readonly Frame _frame;
+    private readonly FrameAppearance _before;
+    private readonly FrameAppearance _after;
+
+    public string Description { get; }
+
+    public SetFrameAppearanceCommand(Frame frame, FrameAppearance before, FrameAppearance after, string description = "Change appearance")
+    {
+        _frame = frame;
+        _before = before;
+        _after = after;
+        Description = description;
+    }
+
+    public void Execute() => Apply(_after);
+
+    public void Undo() => Apply(_before);
+
+    private void Apply(FrameAppearance appearance)
+    {
+        _frame.Fill.IsVisible = appearance.FillVisible;
+        _frame.Fill.Color = appearance.FillColor;
+        _frame.Line.IsVisible = appearance.LineVisible;
+        _frame.Line.Color = appearance.LineColor;
+        _frame.Line.Weight = appearance.LineWeight;
+    }
 }

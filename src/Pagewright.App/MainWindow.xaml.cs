@@ -44,6 +44,16 @@ public partial class MainWindow : Window
     private DragMode _dragMode = DragMode.None;
     private SKPoint _dragStartPagePoint;
     private readonly Dictionary<Frame, (double Left, double Top, double Right, double Bottom)> _dragStartBoundsByFrame = [];
+
+    /// <summary>
+    /// A <see cref="LineFrame"/>'s endpoints at the start of a move/resize drag — unlike every other
+    /// frame type, a line's visual extent is its own Start/End points, not just the bounding box
+    /// <see cref="_dragStartBoundsByFrame"/> already tracks, so moving or resizing the box has to carry
+    /// the endpoints along with it (<see cref="ApplyDrag"/>) or the box would visibly separate from the
+    /// line it's supposed to represent.
+    /// </summary>
+    private readonly Dictionary<LineFrame, (double StartX, double StartY, double EndX, double EndY)> _dragStartLineEndpoints = [];
+
     private SKPoint _marqueeStart;
     private SKPoint _marqueeCurrent;
 
@@ -126,6 +136,12 @@ public partial class MainWindow : Window
         RebuildReportPanels();
         RefreshPageSizeCombo();
         RefreshPageMasterCombo();
+
+        // Built once, not rebuilt every paint frame like RefreshShapeLineControls' other state — the
+        // underlying publication's colour scheme isn't editable yet (nothing populates it), so there's
+        // nothing that would need these combos' ItemsSource to change mid-session.
+        FillColorCombo.ItemsSource = ColorSwatches;
+        OutlineColorCombo.ItemsSource = ColorSwatches;
     }
 
     private Page CurrentPage => _publication.Pages[_pageIndex];
@@ -144,6 +160,7 @@ public partial class MainWindow : Window
 
         RefreshPictureControls();
         RefreshTextFormattingControls();
+        RefreshShapeLineControls();
 
         canvas.Clear(new SKColor(0x80, 0x80, 0x80));
         canvas.Save();
@@ -974,6 +991,20 @@ public partial class MainWindow : Window
             var finalWidth = frame.Width;
             var finalHeight = frame.Height;
 
+            // A LineFrame's endpoints were live-updated alongside its bounds during the drag (see
+            // ApplyDrag) — captured and reverted the same way as the bounds themselves, so the command
+            // below can restore both together.
+            var isLine = frame is LineFrame && _dragStartLineEndpoints.ContainsKey((LineFrame)frame);
+            double finalStartX = 0, finalStartY = 0, finalEndX = 0, finalEndY = 0;
+            if (isLine)
+            {
+                var lineFrame = (LineFrame)frame;
+                finalStartX = lineFrame.StartX;
+                finalStartY = lineFrame.StartY;
+                finalEndX = lineFrame.EndX;
+                finalEndY = lineFrame.EndY;
+            }
+
             // Revert to the pre-drag bounds so SetFrameBoundsCommand's constructor captures the
             // correct "old" state, then let the command apply the final state — every mutation ends
             // up going through the command manager (DESIGN.md section 5) even though the drag itself
@@ -984,11 +1015,23 @@ public partial class MainWindow : Window
             frame.Width = startRight - startLeft;
             frame.Height = startBottom - startTop;
 
+            if (isLine)
+            {
+                var lineFrame = (LineFrame)frame;
+                var startPoints = _dragStartLineEndpoints[lineFrame];
+                lineFrame.StartX = startPoints.StartX;
+                lineFrame.StartY = startPoints.StartY;
+                lineFrame.EndX = startPoints.EndX;
+                lineFrame.EndY = startPoints.EndY;
+            }
+
             var unchanged = Math.Abs(finalX - frame.X) < 0.01 && Math.Abs(finalY - frame.Y) < 0.01 &&
                              Math.Abs(finalWidth - frame.Width) < 0.01 && Math.Abs(finalHeight - frame.Height) < 0.01;
             if (!unchanged)
             {
-                commands.Add(new SetFrameBoundsCommand(frame, finalX, finalY, finalWidth, finalHeight, description));
+                commands.Add(isLine
+                    ? new SetLineBoundsCommand((LineFrame)frame, finalX, finalY, finalWidth, finalHeight, finalStartX, finalStartY, finalEndX, finalEndY, description)
+                    : new SetFrameBoundsCommand(frame, finalX, finalY, finalWidth, finalHeight, description));
             }
         }
 
@@ -1001,9 +1044,14 @@ public partial class MainWindow : Window
         _dragMode = mode;
         _dragStartPagePoint = startPoint;
         _dragStartBoundsByFrame.Clear();
+        _dragStartLineEndpoints.Clear();
         foreach (var frame in _selectedFrames)
         {
             _dragStartBoundsByFrame[frame] = (frame.X, frame.Y, frame.X + frame.Width, frame.Y + frame.Height);
+            if (frame is LineFrame line)
+            {
+                _dragStartLineEndpoints[line] = (line.StartX, line.StartY, line.EndX, line.EndY);
+            }
         }
 
         // Rotate, like resize, only ever reaches here with exactly one selected frame — rotating a
@@ -1078,6 +1126,14 @@ public partial class MainWindow : Window
                 var (left, top, _, _) = _dragStartBoundsByFrame[frame];
                 frame.X = left + dx;
                 frame.Y = top + dy;
+
+                if (frame is LineFrame lineFrame && _dragStartLineEndpoints.TryGetValue(lineFrame, out var startPoints))
+                {
+                    lineFrame.StartX = startPoints.StartX + dx;
+                    lineFrame.StartY = startPoints.StartY + dy;
+                    lineFrame.EndX = startPoints.EndX + dx;
+                    lineFrame.EndY = startPoints.EndY + dy;
+                }
             }
             return;
         }
@@ -1123,6 +1179,25 @@ public partial class MainWindow : Window
         resizeFrame.Width = Math.Max(MinFrameSizePt, Math.Abs(newRight - newLeft));
         resizeFrame.Y = Math.Min(newTop, newBottom);
         resizeFrame.Height = Math.Max(MinFrameSizePt, Math.Abs(newBottom - newTop));
+
+        // Remap the endpoints to the same fractional position within the new box that they held
+        // within the old one — the corner handles (the common case, since the default inserted line
+        // runs corner to corner) stretch both ends exactly; the edge handles move only the end(s) on
+        // that axis, which isn't a dedicated "drag this one endpoint" gesture but isn't nothing either.
+        if (resizeFrame is LineFrame lineResize && _dragStartLineEndpoints.TryGetValue(lineResize, out var originalPoints))
+        {
+            var originalWidth = r - l;
+            var originalHeight = b - t;
+            var startFx = originalWidth > 0 ? (originalPoints.StartX - l) / originalWidth : 0;
+            var startFy = originalHeight > 0 ? (originalPoints.StartY - t) / originalHeight : 0;
+            var endFx = originalWidth > 0 ? (originalPoints.EndX - l) / originalWidth : 1;
+            var endFy = originalHeight > 0 ? (originalPoints.EndY - t) / originalHeight : 1;
+
+            lineResize.StartX = lineResize.X + startFx * lineResize.Width;
+            lineResize.StartY = lineResize.Y + startFy * lineResize.Height;
+            lineResize.EndX = lineResize.X + endFx * lineResize.Width;
+            lineResize.EndY = lineResize.Y + endFy * lineResize.Height;
+        }
     }
 
     private double SnapTolerancePt() => SnapToleranceScreenPx / Math.Max(GetPageScale(), 0.0001);
@@ -1878,12 +1953,23 @@ public partial class MainWindow : Window
 
             foreach (var frame in unit)
             {
-                commands.Add(new SetFrameBoundsCommand(frame, frame.X + dx, frame.Y + dy, frame.Width, frame.Height, "Align"));
+                commands.Add(TranslateFrameCommand(frame, dx, dy, "Align"));
             }
         }
 
         ExecuteAsOne(commands, "Align");
     }
+
+    /// <summary>
+    /// A pure translation of a frame by (dx, dy) — Width/Height unchanged — as one undoable command.
+    /// Carries a <see cref="LineFrame"/>'s endpoints along with it, since Align and Distribute only
+    /// ever move a frame bodily, never resize it, so the endpoints just need the same (dx, dy) applied,
+    /// not the fraction-remapping a resize would need.
+    /// </summary>
+    private static ICommand TranslateFrameCommand(Frame frame, double dx, double dy, string description) =>
+        frame is LineFrame line
+            ? new SetLineBoundsCommand(line, frame.X + dx, frame.Y + dy, frame.Width, frame.Height, line.StartX + dx, line.StartY + dy, line.EndX + dx, line.EndY + dy, description)
+            : new SetFrameBoundsCommand(frame, frame.X + dx, frame.Y + dy, frame.Width, frame.Height, description);
 
     private void DistributeHorizontallyMenuItem_Click(object sender, RoutedEventArgs e) => DistributeSelection(horizontal: true);
 
@@ -1921,8 +2007,8 @@ public partial class MainWindow : Window
                 foreach (var frame in unit)
                 {
                     commands.Add(horizontal
-                        ? new SetFrameBoundsCommand(frame, frame.X + delta, frame.Y, frame.Width, frame.Height, "Distribute")
-                        : new SetFrameBoundsCommand(frame, frame.X, frame.Y + delta, frame.Width, frame.Height, "Distribute"));
+                        ? TranslateFrameCommand(frame, delta, 0, "Distribute")
+                        : TranslateFrameCommand(frame, 0, delta, "Distribute"));
                 }
             }
             cursor += (high - low) + gap;
@@ -2246,11 +2332,11 @@ public partial class MainWindow : Window
         var shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
         var previousCaret = _caretPosition;
 
-        // Up/Down manage _desiredCaretX/_caretLineAffinity themselves, to keep a column and a line
-        // remembered across a run of consecutive presses (B2, B3). Everything else — including
-        // Home/End, which resolve the caret's *current* line fresh each time — starts from a clean
-        // slate, the same as pressing any other key always has.
-        if (e.Key is not (Key.Up or Key.Down))
+        // Up/Down/PageUp/PageDown manage _desiredCaretX/_caretLineAffinity themselves, to keep a column
+        // and a line remembered across a run of consecutive presses (B2, B3). Everything else —
+        // including Home/End, which resolve the caret's *current* line fresh each time — starts from a
+        // clean slate, the same as pressing any other key always has.
+        if (e.Key is not (Key.Up or Key.Down or Key.PageUp or Key.PageDown))
         {
             _desiredCaretX = null;
             _caretLineAffinity = null;
@@ -2318,6 +2404,12 @@ public partial class MainWindow : Window
                 break;
             case Key.Down:
                 SetCaret(MoveCaretVertical(frame, story, _caretPosition, up: false), shift, previousCaret);
+                break;
+            case Key.PageUp:
+                SetCaret(MoveCaretByPage(frame, story, _caretPosition, up: true), shift, previousCaret);
+                break;
+            case Key.PageDown:
+                SetCaret(MoveCaretByPage(frame, story, _caretPosition, up: false), shift, previousCaret);
                 break;
             case Key.Home:
                 SetCaret(MoveCaretToLineEdge(frame, story, _caretPosition, start: true), shift, previousCaret);
@@ -2541,6 +2633,283 @@ public partial class MainWindow : Window
         StatusText.Text = "Inserted a text frame.";
     }
 
+    // --- shapes and lines (DESIGN.md section 9 phase 2) --------------------------------------------
+
+    private void InsertRectangleMenuItem_Click(object sender, RoutedEventArgs e) => InsertShape(PresetShapeKind.Rectangle);
+    private void InsertRoundedRectangleMenuItem_Click(object sender, RoutedEventArgs e) => InsertShape(PresetShapeKind.RoundedRectangle);
+    private void InsertEllipseMenuItem_Click(object sender, RoutedEventArgs e) => InsertShape(PresetShapeKind.Ellipse);
+    private void InsertTriangleMenuItem_Click(object sender, RoutedEventArgs e) => InsertShape(PresetShapeKind.Triangle);
+
+    private void InsertShape(PresetShapeKind kind)
+    {
+        CommitTextEdit();
+
+        const double width = 150;
+        const double height = 100;
+        var frame = new ShapeFrame
+        {
+            PresetKind = kind,
+            X = (_publication.PageWidthPt - width) / 2,
+            Y = (_publication.PageHeightPt - height) / 2,
+            Width = width,
+            Height = height,
+            ZOrder = CurrentFrames.Count == 0 ? 0 : CurrentFrames.Max(f => f.ZOrder) + 1,
+            Fill = new Fill { IsVisible = true, Color = DocColor.White },
+            Line = new Line { IsVisible = true, Color = DocColor.Black, Weight = 1 },
+        };
+
+        _commandManager.Execute(new AddFrameCommand(CurrentFrames, frame));
+        _selectedFrames.Clear();
+        _selectedFrames.Add(frame);
+        StatusText.Text = $"Inserted a {kind} shape.";
+    }
+
+    private void InsertLineMenuItem_Click(object sender, RoutedEventArgs e)
+    {
+        CommitTextEdit();
+
+        const double width = 150;
+        const double height = 80;
+        var startX = (_publication.PageWidthPt - width) / 2;
+        var startY = (_publication.PageHeightPt - height) / 2;
+        var frame = new LineFrame
+        {
+            X = startX,
+            Y = startY,
+            Width = width,
+            Height = height,
+            StartX = startX,
+            StartY = startY,
+            EndX = startX + width,
+            EndY = startY + height,
+            ZOrder = CurrentFrames.Count == 0 ? 0 : CurrentFrames.Max(f => f.ZOrder) + 1,
+            Line = new Line { IsVisible = true, Color = DocColor.Black, Weight = 1 },
+        };
+
+        _commandManager.Execute(new AddFrameCommand(CurrentFrames, frame));
+        _selectedFrames.Clear();
+        _selectedFrames.Add(frame);
+        StatusText.Text = "Inserted a line.";
+    }
+
+    private Frame? SelectedShapeOrLineFrame => _selectedFrames is [ShapeFrame or LineFrame] ? _selectedFrames[0] : null;
+
+    /// <summary>One swatch in the Fill/Outline colour combos. <see cref="Color"/> is null only for the trailing "More colours..." entry, which opens <see cref="PickCustomColor"/> instead of applying directly.</summary>
+    private sealed record ColorSwatch(string Name, Brush Brush, DocColor? Color);
+
+    private static readonly (string Name, DocColor Color)[] DefaultSwatchPalette =
+    [
+        ("Black", DocColor.Black),
+        ("White", DocColor.White),
+        ("Gray", new DocColor(0xC0, 0xC0, 0xC0)),
+        ("Red", new DocColor(0xE0, 0x3B, 0x3B)),
+        ("Orange", new DocColor(0xE0, 0x8E, 0x1F)),
+        ("Yellow", new DocColor(0xE0, 0xD0, 0x1F)),
+        ("Green", new DocColor(0x2E, 0x7D, 0x32)),
+        ("Blue", new DocColor(0x1F, 0x5F, 0xBF)),
+        ("Purple", new DocColor(0x6A, 0x1F, 0xBF)),
+    ];
+
+    private List<ColorSwatch>? _colorSwatches;
+
+    /// <summary>
+    /// The colours offered in the Fill/Outline combos: the document's own named colour-scheme roles
+    /// first, if one is set (DESIGN.md's "document swatches" — nothing populates
+    /// <see cref="Publication.ColorScheme"/> yet, so this is forward-compatible rather than exercised
+    /// today, not a claim that it does anything live), then a small fixed default palette, then a
+    /// "More colours..." entry for anything else. Built once — see the constructor — not every paint
+    /// frame like the rest of this row's state, since nothing in this session can change the colour
+    /// scheme after the window opens.
+    /// </summary>
+    private List<ColorSwatch> ColorSwatches => _colorSwatches ??= BuildSwatchPalette();
+
+    private List<ColorSwatch> BuildSwatchPalette()
+    {
+        var swatches = new List<ColorSwatch>();
+        if (_publication.ColorScheme is { } scheme)
+        {
+            foreach (var (name, color) in scheme.Roles)
+            {
+                swatches.Add(new ColorSwatch(name, new SolidColorBrush(ToMediaColor(color)), color));
+            }
+        }
+        foreach (var (name, color) in DefaultSwatchPalette)
+        {
+            swatches.Add(new ColorSwatch(name, new SolidColorBrush(ToMediaColor(color)), color));
+        }
+        swatches.Add(new ColorSwatch("More colours...", Brushes.LightGray, null));
+        return swatches;
+    }
+
+    private static Color ToMediaColor(DocColor color) => Color.FromArgb(color.A, color.R, color.G, color.B);
+
+    private Frame? _lastShapeLineControlsFrame;
+
+    /// <summary>
+    /// Shows the fill/outline row only while a single shape or line is selected — same per-paint-frame
+    /// refresh pattern as <see cref="RefreshPictureControls"/>, for the same reason. Fill controls hide
+    /// entirely for a line, which has no fill to speak of. Resets the colour combos' selection back to
+    /// blank whenever the selected frame itself changes (not every frame of the render loop), so a
+    /// colour picked for one frame doesn't linger on screen looking like it describes the next frame
+    /// you select — this control is a one-shot command input, not a live readout of the current colour,
+    /// same trade-off Bold/Italic already made for the same reason.
+    /// </summary>
+    private void RefreshShapeLineControls()
+    {
+        var frame = SelectedShapeOrLineFrame;
+        ShapeToolsPanel.Visibility = frame is not null ? Visibility.Visible : Visibility.Collapsed;
+        if (frame is null)
+        {
+            _lastShapeLineControlsFrame = null;
+            return;
+        }
+
+        if (frame != _lastShapeLineControlsFrame)
+        {
+            _lastShapeLineControlsFrame = frame;
+            FillColorCombo.SelectedIndex = -1;
+            OutlineColorCombo.SelectedIndex = -1;
+        }
+
+        var isShape = frame is ShapeFrame;
+        FillVisibleCheckBox.Visibility = isShape ? Visibility.Visible : Visibility.Collapsed;
+        FillColorCombo.Visibility = isShape ? Visibility.Visible : Visibility.Collapsed;
+
+        FillVisibleCheckBox.IsChecked = frame.Fill.IsVisible;
+        OutlineVisibleCheckBox.IsChecked = frame.Line.IsVisible;
+        OutlineWeightCombo.Text = frame.Line.Weight.ToString();
+    }
+
+    private void FillVisibleCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedShapeOrLineFrame is not { } frame)
+        {
+            return;
+        }
+        var before = FrameAppearance.From(frame);
+        var after = before with { FillVisible = FillVisibleCheckBox.IsChecked == true };
+        _commandManager.Execute(new SetFrameAppearanceCommand(frame, before, after, "Toggle fill"));
+    }
+
+    private void OutlineVisibleCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (SelectedShapeOrLineFrame is not { } frame)
+        {
+            return;
+        }
+        var before = FrameAppearance.From(frame);
+        var after = before with { LineVisible = OutlineVisibleCheckBox.IsChecked == true };
+        _commandManager.Execute(new SetFrameAppearanceCommand(frame, before, after, "Toggle outline"));
+    }
+
+    private void FillColorCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (FillColorCombo.SelectedItem is ColorSwatch swatch)
+        {
+            ApplyColorPick(fill: true, swatch);
+        }
+    }
+
+    private void OutlineColorCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (OutlineColorCombo.SelectedItem is ColorSwatch swatch)
+        {
+            ApplyColorPick(fill: false, swatch);
+        }
+    }
+
+    private void ApplyColorPick(bool fill, ColorSwatch swatch)
+    {
+        if (SelectedShapeOrLineFrame is not { } frame)
+        {
+            return;
+        }
+
+        var color = swatch.Color;
+        if (color is null)
+        {
+            color = PickCustomColor(fill ? frame.Fill.Color : frame.Line.Color);
+            // Reset away from the "More colours..." entry either way — it isn't itself a colour, so
+            // leaving it showing as "selected" (whether the dialog was cancelled or not) would be
+            // misleading either way.
+            (fill ? FillColorCombo : OutlineColorCombo).SelectedIndex = -1;
+            if (color is null)
+            {
+                return;
+            }
+        }
+
+        var before = FrameAppearance.From(frame);
+        var after = fill ? before with { FillColor = color.Value } : before with { LineColor = color.Value };
+        _commandManager.Execute(new SetFrameAppearanceCommand(frame, before, after, fill ? "Change fill colour" : "Change outline colour"));
+    }
+
+    /// <summary>
+    /// WPF has no built-in colour-picker dialog; this is the native Windows one, seeded with the
+    /// document's own swatches as its "custom colors" row (up to 16, the most it supports) so picking
+    /// from the same palette the quick combo offers isn't a dead end if the user reaches here first.
+    /// </summary>
+    private DocColor? PickCustomColor(DocColor initial)
+    {
+        using var dialog = new System.Windows.Forms.ColorDialog
+        {
+            FullOpen = true,
+            Color = System.Drawing.Color.FromArgb(initial.A, initial.R, initial.G, initial.B),
+            CustomColors = ColorSwatches
+                .Where(s => s.Color is not null)
+                .Take(16)
+                .Select(s => System.Drawing.ColorTranslator.ToOle(System.Drawing.Color.FromArgb(s.Color!.Value.A, s.Color!.Value.R, s.Color!.Value.G, s.Color!.Value.B)))
+                .ToArray(),
+        };
+
+        // Owner the dialog to this window's real HWND, or WinForms shows it unparented — it can then
+        // appear behind the main window instead of on top of it, since the two UI frameworks don't
+        // share a window stack by default.
+        var owner = new Win32WindowHandle(new System.Windows.Interop.WindowInteropHelper(this).Handle);
+        return dialog.ShowDialog(owner) == System.Windows.Forms.DialogResult.OK
+            ? new DocColor(dialog.Color.R, dialog.Color.G, dialog.Color.B, dialog.Color.A)
+            : null;
+    }
+
+    private sealed class Win32WindowHandle(nint handle) : System.Windows.Forms.IWin32Window
+    {
+        public IntPtr Handle { get; } = handle;
+    }
+
+    private void OutlineWeightCombo_LostFocus(object sender, RoutedEventArgs e) => ApplyOutlineWeight();
+
+    private void OutlineWeightCombo_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+        {
+            return;
+        }
+        ApplyOutlineWeight();
+        SkCanvas.Focus();
+        e.Handled = true;
+    }
+
+    private void ApplyOutlineWeight()
+    {
+        if (SelectedShapeOrLineFrame is not { } frame)
+        {
+            return;
+        }
+        if (!double.TryParse(OutlineWeightCombo.Text, out var weight) || weight <= 0)
+        {
+            return;
+        }
+
+        var before = FrameAppearance.From(frame);
+        if (Math.Abs(before.LineWeight - weight) < 0.001)
+        {
+            return;
+        }
+
+        var after = before with { LineWeight = weight };
+        _commandManager.Execute(new SetFrameAppearanceCommand(frame, before, after, "Change outline weight"));
+    }
+
     private void Window_TextInput(object sender, TextCompositionEventArgs e)
     {
         if (_editingFrame is null || string.IsNullOrEmpty(e.Text) || e.Text.Any(char.IsControl))
@@ -2599,9 +2968,53 @@ public partial class MainWindow : Window
     /// line jumps to the start of the story, Down on the very last line to its end — not "nearest X on
     /// the same line", which is what doing nothing here would look like.
     /// </summary>
-    private CaretPosition MoveCaretVertical(TextFrame frame, Story story, CaretPosition caret, bool up)
+    private CaretPosition MoveCaretVertical(TextFrame frame, Story story, CaretPosition caret, bool up) =>
+        MoveCaretByLineCount(frame, story, caret, up ? -1 : 1, layout: null);
+
+    /// <summary>
+    /// Moves the caret up/down by roughly a frame's worth of visible lines — Page Up/Down's usual
+    /// meaning in a scrolling editor, adapted to a text frame that never scrolls: "a page" here is
+    /// however many lines fit in the frame's own content height, found from the lines already laid
+    /// out rather than any separate "lines per page" setting.
+    /// </summary>
+    private CaretPosition MoveCaretByPage(TextFrame frame, Story story, CaretPosition caret, bool up)
     {
         var layout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
+        var pageLineCount = PageLineCount(frame, layout);
+        return MoveCaretByLineCount(frame, story, caret, up ? -pageLineCount : pageLineCount, layout);
+    }
+
+    /// <summary>How many lines fit in a frame's content height, at the line spacing its own layout actually used — at least 1, so a page jump in a short frame still moves rather than doing nothing.</summary>
+    private static int PageLineCount(TextFrame frame, FrameLayoutResult layout)
+    {
+        if (layout.Lines.Count == 0)
+        {
+            return 1;
+        }
+
+        var contentHeight = frame.Height - frame.MarginTopPt - frame.MarginBottomPt;
+        var averageLineHeight = layout.Lines.Count > 1
+            ? (layout.Lines[^1].Top - layout.Lines[0].Top) / (layout.Lines.Count - 1)
+            : layout.Lines[0].Height;
+
+        return averageLineHeight > 0 ? Math.Max(1, (int)Math.Round(contentHeight / averageLineHeight)) : 1;
+    }
+
+    /// <summary>
+    /// The shared core of <see cref="MoveCaretVertical"/> and <see cref="MoveCaretByPage"/>: moves the
+    /// caret to the equivalent X position <paramref name="lineDelta"/> visual lines away, found by the
+    /// line's index rather than by probing a Y coordinate — the old approach could land back on the
+    /// same line whenever there was any gap above/below it bigger than a point, e.g. ordinary paragraph
+    /// spacing (B1). Remembers the column (<see cref="_desiredCaretX"/>) and which line it resolved to
+    /// (<see cref="_caretLineAffinity"/>) so a run of consecutive presses keeps its column (B3) and
+    /// actually advances line by line even from a wrapped-line boundary (B2), rather than resolving
+    /// back to the line it just left. Word-style, decided per the "decide, then document" note on this
+    /// (B5): moving past the first/last line jumps to the start/end of the story — not "nearest X on
+    /// the same line", which is what doing nothing here would look like.
+    /// </summary>
+    private CaretPosition MoveCaretByLineCount(TextFrame frame, Story story, CaretPosition caret, int lineDelta, FrameLayoutResult? layout)
+    {
+        layout ??= _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
         if (layout.Lines.Count == 0)
         {
             return caret;
@@ -2616,7 +3029,7 @@ public partial class MainWindow : Window
         var x = _desiredCaretX ?? caretX;
         _desiredCaretX = x;
 
-        var targetIndex = up ? lineIndex - 1 : lineIndex + 1;
+        var targetIndex = lineIndex + lineDelta;
         if (targetIndex < 0)
         {
             _caretLineAffinity = 0;

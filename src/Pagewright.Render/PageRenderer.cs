@@ -132,6 +132,7 @@ public sealed class PageRenderer
         {
             PresetShapeKind.Ellipse => EllipsePath(rect),
             PresetShapeKind.RoundedRectangle => RoundedRectPath(rect),
+            PresetShapeKind.Triangle => TrianglePath(rect),
             PresetShapeKind.Custom when shape.CustomPath is not null => CustomPath(shape.CustomPath, shape.X, shape.Y),
             _ => RectPath(rect),
         };
@@ -409,6 +410,17 @@ public sealed class PageRenderer
         var path = new SKPath();
         var radius = Math.Min(rect.Width, rect.Height) * 0.12f;
         path.AddRoundRect(rect, radius, radius);
+        return path;
+    }
+
+    /// <summary>Isoceles triangle inscribed in the frame's bounding rect — apex at top-centre, base along the bottom edge.</summary>
+    private static SKPath TrianglePath(SKRect rect)
+    {
+        var path = new SKPath();
+        path.MoveTo(rect.MidX, rect.Top);
+        path.LineTo(rect.Right, rect.Bottom);
+        path.LineTo(rect.Left, rect.Bottom);
+        path.Close();
         return path;
     }
 

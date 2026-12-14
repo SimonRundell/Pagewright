@@ -33,6 +33,14 @@
                 <MenuItem Header="Text Frame" Click="InsertTextFrameButton_Click" />
                 <MenuItem Header="Picture..." Click="InsertPictureButton_Click" />
                 <Separator />
+                <MenuItem Header="Shape">
+                    <MenuItem Header="Rectangle" Click="InsertRectangleMenuItem_Click" />
+                    <MenuItem Header="Rounded Rectangle" Click="InsertRoundedRectangleMenuItem_Click" />
+                    <MenuItem Header="Ellipse" Click="InsertEllipseMenuItem_Click" />
+                    <MenuItem Header="Triangle" Click="InsertTriangleMenuItem_Click" />
+                </MenuItem>
+                <MenuItem Header="Line" Click="InsertLineMenuItem_Click" />
+                <Separator />
                 <MenuItem Header="Horizontal Guide" Click="AddHorizontalGuideButton_Click" ToolTip="Drag a guide off the page to remove it." />
                 <MenuItem Header="Vertical Guide" Click="AddVerticalGuideButton_Click" ToolTip="Drag a guide off the page to remove it." />
                 <Separator />
@@ -140,6 +148,46 @@
                 <ComboBoxItem Content="72" />
             </ComboBox>
             <TextBlock Text="Select text first. Enter applies font/size; Ctrl+B/I toggles bold/italic." Margin="12,0" VerticalAlignment="Center" Foreground="Gray" FontStyle="Italic" />
+        </StackPanel>
+
+        <!-- Shape/line tools: only shown while exactly one shape or line frame is selected (RefreshShapeLineControls). Fill controls hide for a line, which has no fill. -->
+        <StackPanel x:Name="ShapeToolsPanel" DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF" Visibility="Collapsed">
+            <TextBlock Text="Shape:" Margin="6,0,4,0" VerticalAlignment="Center" FontWeight="Bold" Foreground="Gray" />
+            <CheckBox x:Name="FillVisibleCheckBox" Content="Fill" Margin="6,0" VerticalAlignment="Center" Click="FillVisibleCheckBox_Click" />
+            <ComboBox x:Name="FillColorCombo" Width="120" Margin="0,6" VerticalContentAlignment="Center" SelectionChanged="FillColorCombo_SelectionChanged">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Orientation="Horizontal">
+                            <Border Width="14" Height="14" Background="{Binding Brush}" BorderBrush="Gray" BorderThickness="1" Margin="0,0,6,0" />
+                            <TextBlock Text="{Binding Name}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
+            <TextBlock Text="Outline:" Margin="12,0,4,0" VerticalAlignment="Center" />
+            <CheckBox x:Name="OutlineVisibleCheckBox" Content="On" Margin="6,0" VerticalAlignment="Center" Click="OutlineVisibleCheckBox_Click" />
+            <ComboBox x:Name="OutlineColorCombo" Width="120" Margin="0,6" VerticalContentAlignment="Center" SelectionChanged="OutlineColorCombo_SelectionChanged">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Orientation="Horizontal">
+                            <Border Width="14" Height="14" Background="{Binding Brush}" BorderBrush="Gray" BorderThickness="1" Margin="0,0,6,0" />
+                            <TextBlock Text="{Binding Name}" />
+                        </StackPanel>
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
+            <TextBlock Text="Weight:" Margin="12,0,4,0" VerticalAlignment="Center" />
+            <ComboBox x:Name="OutlineWeightCombo" Width="60" Margin="0,6" IsEditable="True" VerticalContentAlignment="Center" LostFocus="OutlineWeightCombo_LostFocus" KeyDown="OutlineWeightCombo_KeyDown">
+                <ComboBoxItem Content="0.25" />
+                <ComboBoxItem Content="0.5" />
+                <ComboBoxItem Content="1" />
+                <ComboBoxItem Content="1.5" />
+                <ComboBoxItem Content="2" />
+                <ComboBoxItem Content="3" />
+                <ComboBoxItem Content="4" />
+                <ComboBoxItem Content="6" />
+                <ComboBoxItem Content="8" />
+            </ComboBox>
         </StackPanel>
 
         <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Background="#FFEFEFEF">

@@ -17,11 +17,26 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <!-- WPF has no built-in colour-picker dialog; System.Windows.Forms.ColorDialog is the native one,
+         and it's also the only thing here that lets us seed a document's swatches as the dialog's own
+         "custom colors" row, which a hand-built WPF popup would have to reimplement from scratch. -->
+    <UseWindowsForms>true</UseWindowsForms>
     <ApplicationIcon>Pagewright.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>
     <Resource Include="Pagewright.ico" />
+  </ItemGroup>
+
+  <!-- UseWindowsForms implicitly adds "global using System.Windows.Forms;", which collides with WPF's
+       own types of the same simple name (Application, Cursor, MouseEventArgs, KeyEventArgs, Point) that
+       every other file in this WPF-first project already uses unqualified. This project only needs the
+       one WinForms type (ColorDialog, for the one native dialog WPF has no equivalent for) — referenced
+       fully-qualified at its single call site — so drop the blanket implicit using rather than hunt down
+       every now-ambiguous WPF type across the project. -->
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
   </ItemGroup>
 
 </Project>

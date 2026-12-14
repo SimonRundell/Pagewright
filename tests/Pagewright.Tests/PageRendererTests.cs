@@ -55,6 +55,38 @@ public class PageRendererTests
     }
 
     [Fact]
+    public void RenderShape_Triangle_FillsTriangularAreaNotTheFullBoundingRect()
+    {
+        var publication = new Publication { PageWidthPt = 200, PageHeightPt = 200 };
+        var page = new Page();
+        page.Frames.Add(new ShapeFrame
+        {
+            PresetKind = PresetShapeKind.Triangle,
+            X = 20,
+            Y = 20,
+            Width = 100,
+            Height = 100,
+            Fill = new Fill { IsVisible = true, Color = new DocColor(255, 0, 0) },
+            Line = new Line { IsVisible = false },
+        });
+        publication.Pages.Add(page);
+
+        using var surface = SKSurface.Create(new SKImageInfo(200, 200));
+        new PageRenderer().Render(surface.Canvas, publication, page);
+
+        using var image = surface.Snapshot();
+        using var pixmap = image.PeekPixels();
+
+        // Centre of the triangle — well inside both the triangle and the bounding rect.
+        Assert.Equal(new SKColor(255, 0, 0), pixmap.GetPixelColor(70, 90));
+
+        // Near the top-left corner of the bounding rect: inside the rect, but outside the triangle,
+        // whose top edge is a single point at the rect's top-centre rather than the full top edge —
+        // the case that fell through to a plain rectangle before this preset kind was wired up.
+        Assert.Equal(SKColors.White, pixmap.GetPixelColor(22, 22));
+    }
+
+    [Fact]
     public void Render_TextFrameTooSmallForItsStory_IsReportedAsOverflowed()
     {
         var publication = new Publication { PageWidthPt = 612, PageHeightPt = 792 };
