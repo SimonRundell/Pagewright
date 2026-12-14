@@ -61,11 +61,12 @@ public class TextHitTesterTests
     {
         var layout = OneLineHelloLayout();
 
-        var (x, top, height) = TextHitTester.GetCaretPoint(layout, new CaretPosition(0, 2));
+        var (x, top, height, lineIndex) = TextHitTester.GetCaretPoint(layout, new CaretPosition(0, 2));
 
         Assert.Equal(20, x);
         Assert.Equal(2, top);
         Assert.Equal(14, height);
+        Assert.Equal(0, lineIndex);
     }
 
     [Fact]
@@ -73,10 +74,64 @@ public class TextHitTesterTests
     {
         var layout = new FrameLayoutResult();
 
-        var (x, top, height) = TextHitTester.GetCaretPoint(layout, new CaretPosition(0, 0));
+        var (x, top, height, lineIndex) = TextHitTester.GetCaretPoint(layout, new CaretPosition(0, 0));
 
         Assert.Equal(0, x);
         Assert.Equal(0, top);
+        Assert.Equal(-1, lineIndex);
+    }
+
+    // Two wrapped lines of the same paragraph, continuous text ("Hello" then "World" starting right
+    // where "Hello" left off) — offset 5 sits exactly on the boundary: the end of line 0 and the start
+    // of line 1 at once, the exact ambiguity GetCaretPoint's preferredLineIndex exists to break.
+    private static FrameLayoutResult TwoWrappedLinesLayout()
+    {
+        GlyphRun MakeRun(int charStart) => new()
+        {
+            Typeface = SKTypeface.FromFamilyName(null),
+            FontSizePt = 12,
+            Color = DocColor.Black,
+            Underline = false,
+            GlyphIds = [1, 2, 3, 4, 5],
+            Positions = [new SKPoint(0, 0), new SKPoint(10, 0), new SKPoint(20, 0), new SKPoint(30, 0), new SKPoint(40, 0)],
+            Width = 50,
+            PenX = 0,
+            ParagraphIndex = 0,
+            CharStart = charStart,
+            CharLength = 5,
+        };
+
+        var line0 = new LaidOutLine { Top = 0, Height = 14, Baseline = 12 };
+        line0.Runs.Add(MakeRun(0));
+        var line1 = new LaidOutLine { Top = 14, Height = 14, Baseline = 12 };
+        line1.Runs.Add(MakeRun(5));
+
+        var result = new FrameLayoutResult();
+        result.Lines.Add(line0);
+        result.Lines.Add(line1);
+        return result;
+    }
+
+    [Fact]
+    public void GetCaretPoint_BoundaryOffsetWithNoPreference_ResolvesToEarlierLine()
+    {
+        var layout = TwoWrappedLinesLayout();
+
+        var (_, top, _, lineIndex) = TextHitTester.GetCaretPoint(layout, new CaretPosition(0, 5));
+
+        Assert.Equal(0, lineIndex);
+        Assert.Equal(0, top);
+    }
+
+    [Fact]
+    public void GetCaretPoint_BoundaryOffsetWithPreferenceForLaterLine_ResolvesToThatLineInstead()
+    {
+        var layout = TwoWrappedLinesLayout();
+
+        var (_, top, _, lineIndex) = TextHitTester.GetCaretPoint(layout, new CaretPosition(0, 5), preferredLineIndex: 1);
+
+        Assert.Equal(1, lineIndex);
+        Assert.Equal(14, top);
     }
 
     [Fact]

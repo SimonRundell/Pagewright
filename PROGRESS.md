@@ -2,6 +2,98 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Round out text editing: bug fixes, cursor movement, verified live
+
+Picked back up from the previous entry's paused, unverified state. A read-only review before this
+session found two data-loss/corruption bugs and a family of cursor-movement bugs in last entry's new
+code; this entry fixes all of them, then verifies the whole area live.
+
+**A1 — a formatting-only edit was silently discarded.** `CommitTextEdit` decided whether anything had
+changed by comparing `PlainText` alone, so toggling Bold with no text change looked like "nothing
+happened" and the revert-then-commit pattern threw the formatting away. Fixed with a new
+`StoryEditor.ParagraphsEqual`, a structural comparison (style name, run text, and every
+`CharacterStyle` field) — testable in `Pagewright.Core`, unlike the old check which lived in
+`MainWindow`.
+
+**A2 — a run's `Overrides` object was shared by reference, not cloned.** `SplitRunAt`,
+`CloneParagraphs` and `InsertParagraphBreak` all handed the *same* `CharacterStyle` instance to both
+halves of a split run (or to a clone and its original). `ApplyCharacterStyle` then mutated that shared
+object in place, so formatting a word inside text that already carried direct formatting (e.g.
+imported `.pub` text with its own font size) could silently reformat the whole original run, and an
+undo snapshot taken before the edit shared the same object, so undo couldn't restore the old
+formatting either. Fixed with a new `CharacterStyle.Clone()`, used at every point that used to share
+the reference; `ApplyCharacterStyle` also now replaces each affected run's `Overrides` with a clone
+before applying, as a second line of defence. Found the same bug's sibling while in there:
+`CloneParagraphs` was also dropping `IsPageNumberField` on clone, so an undo snapshot would silently
+turn a master page's page-number field back into plain text — fixed alongside it.
+
+**B1 (Up stuck at paragraph boundaries), B2 (Down stuck at a wrap boundary), B3 (no remembered
+column), B4 (Home/End went to the paragraph's start/end, not the visual line's).** All four came from
+`MoveCaretVertical` finding "the current line" by probing a Y coordinate one point above/below the
+caret — fragile wherever there was any gap bigger than a point (paragraph spacing) or any ambiguity
+(a character offset sitting exactly on a wrap boundary matches two lines at once). Replaced with:
+`TextHitTester.GetCaretPoint` now takes an optional `preferredLineIndex` and also returns which line
+it resolved to, breaking that boundary ambiguity in the caller's favour instead of always picking the
+earlier line; `MainWindow` tracks `_caretLineAffinity` (which line a run of Up/Down presses is on) and
+`_desiredCaretX` (the column it's trying to stay on), both reset by any non-vertical caret move; a new
+`MoveCaretToLineEdge` uses the current visual line's own first/last run for Home/End, instead of the
+paragraph's.
+
+**B5, decided and documented in code:** Up on the very first line now jumps to the start of the story,
+Down on the very last line to its end (Word-style) — the alternative on offer ("nearest X on the same
+line, i.e. do nothing noticeable") would have been indistinguishable from the line-affinity bug still
+being present.
+
+**Unblocked live verification itself, two ways:**
+- The native `mspubbridge.dll` had never been built in this checkout (`native/mspub-bridge/build/` is
+  git-ignored by design — every machine builds its own, per `native/README.md`), so opening *any* real
+  `.pub` file crashed with `DllNotFoundException` — unrelated to this slice, but it's what you hit
+  first trying to verify it. Installed the missing MSYS2 `ucrt64` packages (`cmake`, `ninja`,
+  `libmspub`, `nlohmann-json`; `librevenge` came in as a dependency) and built it
+  (`cmake -S . -B build -G Ninja && cmake --build build`). The two import tests that need it now pass
+  too.
+- There was also no way to create a text frame from scratch at all (only edit one that came from an
+  import), and no font/size UI — both blocked building a controlled test case (a short frame at a
+  known size, to force predictable wrapping) to actually exercise Up/Down/Home/End against. Added an
+  **"Insert text frame"** button (new frame, default size, centred on the page or master being edited,
+  drops straight into editing it — same `CurrentFrames`/`AddFrameCommand` pattern as every other insert)
+  and **Font**/**Size** combos next to Bold/Italic, applying to the current selection the same way
+  Bold/Italic already did (`ApplyCharacterFormatting`), editable with common presets, apply on Enter or
+  on losing focus.
+
+### Verification
+
+Build clean, 64/64 tests (4 new in `StoryEditorTests` for A1/A2, 2 new in `TextHitTesterTests` for the
+line-affinity tie-break; the previously-failing native-bridge-dependent import tests now pass too,
+unrelated to this slice but no longer masked). **You confirmed live, using the new Insert text
+frame/Font/Size controls to build a test case:** Home/End on one-line and wrapped paragraphs, Up/Down
+across wrapped lines and paragraph breaks and at the first/last lines, Shift+arrows extending a
+selection and a plain arrow collapsing it, click-drag selecting, Backspace/Delete/typing/Enter over a
+selection, Ctrl+A/C/X/V, Bold/Italic via toolbar and Ctrl+B/Ctrl+I, Escape after a formatting-only edit,
+formatting text that already carried direct formatting, Ctrl+Z restoring exact text and formatting,
+toolbar clicks not ending the edit session, and frame growth while pasting — all working. Only gap
+found: **PageUp/PageDown aren't implemented at all** (never in this slice's original scope — the
+HANDOFF only covered Up/Down/Home/End) — logged below as a real follow-up rather than folded in
+silently.
+
+### Next steps
+
+1. **PageUp/PageDown** — not implemented. Needs the same per-frame line-list approach as the Up/Down
+   fix in this entry (jump a screenful of lines, or to the frame's first/last line, rather than one
+   line at a time), plus a decision on what "a screenful" means for a text frame that isn't the whole
+   viewport.
+2. Known limits, unchanged from the handoff, still real and still just documented rather than fixed:
+   empty paragraphs produce no layout line, so the caret can't reach one by mouse or by Up/Down;
+   Ctrl+Left/Ctrl+Right (word jump) don't exist; clipboard is plain-text only, no rich-text round-trip;
+   Bold/Italic toggle per-run independently rather than snapping a mixed selection to one state.
+3. Lower priority, unchanged: drag-out-from-ruler guides, grid snap, margin/column guides,
+   hyphenation/mid-word breaking, tabs beyond a fixed 36pt stop, bullets/numbering, drop caps, the
+   font-substitution `.config.json` user-editable table, renaming a master page, inserting a
+   page-number field mid-sentence rather than as its own paragraph.
+4. With all four phase 2 areas (picture frames, rulers/guides, master pages, text editing) now started
+   and this one verified live, worth a decision on what's next: closing more of the gaps above versus
+   moving on to a different DESIGN.md phase.
+
 ## 2026-12-14 (continued) — Round out text editing (in progress, paused here)
 
 Fourth and last of the four phase 2 areas, in your ordering. Session paused mid-slice at your request

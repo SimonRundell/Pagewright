@@ -55,6 +55,26 @@ public sealed class CharacterStyle
 
     /// <summary>Extra space between characters, in points.</summary>
     public double? Tracking { get; set; }
+
+    /// <summary>
+    /// A shallow copy, independent of this instance — every field here is a value type or an
+    /// immutable string, so this is enough to stop a run's overrides being shared by reference with
+    /// another run (e.g. after <see cref="Pagewright.Core.Editing.StoryEditor"/> splits a run, or takes an undo
+    /// snapshot), which would otherwise let a later in-place edit to one run's overrides silently
+    /// change the other's too.
+    /// </summary>
+    public CharacterStyle Clone() => new()
+    {
+        Name = Name,
+        BasedOn = BasedOn,
+        FontName = FontName,
+        FontSizePt = FontSizePt,
+        Bold = Bold,
+        Italic = Italic,
+        Underline = Underline,
+        Color = Color,
+        Tracking = Tracking,
+    };
 }
 
 /// <summary>Named paragraph-level formatting, inherited through <see cref="BasedOn"/>.</summary>

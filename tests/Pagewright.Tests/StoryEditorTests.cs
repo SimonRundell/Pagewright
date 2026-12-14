@@ -177,4 +177,56 @@ public class StoryEditorTests
         Assert.True(runs[1].Overrides!.Bold);
         Assert.Null(runs[2].Overrides);
     }
+
+    // A2: a run that already carries direct formatting (e.g. imported .pub text with its own font
+    // size) must not have that CharacterStyle instance shared between the split pieces, or between
+    // the live run and an undo snapshot taken before the edit — otherwise applying Bold to part of it
+    // mutates the whole original run (and the "before" snapshot) in place.
+    [Fact]
+    public void ApplyCharacterStyle_OnRunWithExistingOverrides_DoesNotSpillToSplitSiblingOrBeforeSnapshot()
+    {
+        var story = OneParagraphStory("Hello world");
+        story.Paragraphs[0].Runs[0].Overrides = new CharacterStyle { Name = "(direct formatting)", FontSizePt = 24 };
+        var before = StoryEditor.CloneParagraphs(story.Paragraphs);
+
+        StoryEditor.ApplyCharacterStyle(story, new CaretPosition(0, 0), new CaretPosition(0, 5), style => style.Bold = true);
+
+        var runs = story.Paragraphs[0].Runs;
+        Assert.Equal(["Hello", " world"], runs.Select(r => r.Text));
+        Assert.True(runs[0].Overrides!.Bold);
+        Assert.Equal(24, runs[0].Overrides!.FontSizePt);
+
+        // The sibling split off from the same original run keeps the original formatting, untouched.
+        Assert.Null(runs[1].Overrides!.Bold);
+        Assert.Equal(24, runs[1].Overrides!.FontSizePt);
+
+        // And the snapshot taken before the edit is still exactly as it was — not a reference to the
+        // same CharacterStyle instance that just got mutated.
+        Assert.Null(before[0].Runs[0].Overrides!.Bold);
+        Assert.Equal(24, before[0].Runs[0].Overrides!.FontSizePt);
+    }
+
+    // A1: comparing only PlainText (the bug this replaces) would say nothing changed here, and a
+    // caller using that to decide whether to push an undo command would silently discard the Bold.
+    [Fact]
+    public void ParagraphsEqual_FormattingOnlyChange_ReturnsFalseEvenThoughPlainTextIsIdentical()
+    {
+        var story = OneParagraphStory("Hello world");
+        var before = StoryEditor.CloneParagraphs(story.Paragraphs);
+
+        StoryEditor.ApplyCharacterStyle(story, new CaretPosition(0, 0), new CaretPosition(0, 5), style => style.Bold = true);
+
+        Assert.Equal("Hello world", story.Paragraphs[0].PlainText);
+        Assert.Equal(before[0].PlainText, story.Paragraphs[0].PlainText);
+        Assert.False(StoryEditor.ParagraphsEqual(before, story.Paragraphs));
+    }
+
+    [Fact]
+    public void ParagraphsEqual_NoChange_ReturnsTrue()
+    {
+        var story = OneParagraphStory("Hello world");
+        var before = StoryEditor.CloneParagraphs(story.Paragraphs);
+
+        Assert.True(StoryEditor.ParagraphsEqual(before, story.Paragraphs));
+    }
 }

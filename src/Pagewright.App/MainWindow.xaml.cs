@@ -54,6 +54,23 @@ public partial class MainWindow : Window
     private List<Paragraph>? _textEditBeforeSnapshot;
     private double _textEditBeforeHeight;
 
+    /// <summary>
+    /// The X (frame-local points) a run of Up/Down presses is trying to stay on — set on the first
+    /// vertical move of a run, kept across the rest of it, reset to null by any other caret move. Without
+    /// this, moving up through a short line then back down would lose the original column (B3).
+    /// </summary>
+    private double? _desiredCaretX;
+
+    /// <summary>
+    /// Which visual line (<see cref="FrameLayoutResult.Lines"/> index) the caret is currently
+    /// considered to be "on" — distinct from <see cref="_caretPosition"/> itself because a character
+    /// offset sitting exactly at a wrapped-line boundary is ambiguous (it's simultaneously the end of
+    /// one line and the start of the next); this disambiguates it so consecutive Down presses actually
+    /// advance line by line instead of resolving back to the same line each time (B2). Reset to null by
+    /// any non-vertical caret move, the same as <see cref="_desiredCaretX"/>.
+    /// </summary>
+    private int? _caretLineAffinity;
+
     private bool _cropMode;
     private DocRectangle? _cropDragStartRect;
     private DocRectangle? _cropDragBeforeRectangle;
@@ -735,6 +752,8 @@ public partial class MainWindow : Window
                 _caretPosition = TextHitTester.HitTest(layout, point.X - _editingFrame.X, point.Y - _editingFrame.Y);
                 _selectionAnchor = _caretPosition;
                 _selectingByMouse = true;
+                _desiredCaretX = null;
+                _caretLineAffinity = null;
                 SkCanvas.CaptureMouse();
                 return;
             }
@@ -810,6 +829,8 @@ public partial class MainWindow : Window
             var story = _publication.Stories[editingFrame.StoryId];
             var layout = _layoutEngine.Layout(story, editingFrame, _publication.Styles, _publication.FontScheme);
             _caretPosition = TextHitTester.HitTest(layout, point.X - editingFrame.X, point.Y - editingFrame.Y);
+            _desiredCaretX = null;
+            _caretLineAffinity = null;
             return;
         }
 
@@ -1713,6 +1734,8 @@ public partial class MainWindow : Window
         var layout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
         _caretPosition = TextHitTester.HitTest(layout, clickPointPage.X - frame.X, clickPointPage.Y - frame.Y);
         _selectionAnchor = null;
+        _desiredCaretX = null;
+        _caretLineAffinity = null;
     }
 
     /// <summary>
@@ -1735,6 +1758,8 @@ public partial class MainWindow : Window
         _editingFrame = null;
         _textEditBeforeSnapshot = null;
         _selectionAnchor = null;
+        _desiredCaretX = null;
+        _caretLineAffinity = null;
 
         if (!_publication.Stories.TryGetValue(frame.StoryId, out var story))
         {
@@ -1747,7 +1772,7 @@ public partial class MainWindow : Window
         ReplaceParagraphs(story, before);
         frame.Height = beforeHeight;
 
-        var textChanged = !ParagraphTextsEqual(before, after);
+        var textChanged = !StoryEditor.ParagraphsEqual(before, after);
         var heightChanged = Math.Abs(afterHeight - beforeHeight) > 0.01;
         if (!textChanged && !heightChanged)
         {
@@ -1804,15 +1829,22 @@ public partial class MainWindow : Window
         story.Paragraphs.AddRange(StoryEditor.CloneParagraphs(snapshot));
     }
 
-    private static bool ParagraphTextsEqual(List<Paragraph> a, List<Paragraph> b) =>
-        a.Count == b.Count && a.Zip(b).All(pair => pair.First.PlainText == pair.Second.PlainText);
-
     private void HandleTextEditKey(KeyEventArgs e)
     {
         var frame = _editingFrame!;
         var story = _publication.Stories[frame.StoryId];
         var shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
         var previousCaret = _caretPosition;
+
+        // Up/Down manage _desiredCaretX/_caretLineAffinity themselves, to keep a column and a line
+        // remembered across a run of consecutive presses (B2, B3). Everything else — including
+        // Home/End, which resolve the caret's *current* line fresh each time — starts from a clean
+        // slate, the same as pressing any other key always has.
+        if (e.Key is not (Key.Up or Key.Down))
+        {
+            _desiredCaretX = null;
+            _caretLineAffinity = null;
+        }
 
         if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
         {
@@ -1878,10 +1910,10 @@ public partial class MainWindow : Window
                 SetCaret(MoveCaretVertical(frame, story, _caretPosition, up: false), shift, previousCaret);
                 break;
             case Key.Home:
-                SetCaret(_caretPosition with { CharOffset = 0 }, shift, previousCaret);
+                SetCaret(MoveCaretToLineEdge(frame, story, _caretPosition, start: true), shift, previousCaret);
                 break;
             case Key.End:
-                SetCaret(_caretPosition with { CharOffset = story.Paragraphs[_caretPosition.ParagraphIndex].PlainText.Length }, shift, previousCaret);
+                SetCaret(MoveCaretToLineEdge(frame, story, _caretPosition, start: false), shift, previousCaret);
                 break;
             default:
                 return;
@@ -2020,6 +2052,85 @@ public partial class MainWindow : Window
         StoryEditor.ApplyCharacterStyle(story, anchor, _caretPosition, apply);
     }
 
+    private void FontNameCombo_LostFocus(object sender, RoutedEventArgs e) => ApplyFontNameFromCombo();
+
+    private void FontNameCombo_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+        {
+            return;
+        }
+        ApplyFontNameFromCombo();
+        SkCanvas.Focus();
+        e.Handled = true;
+    }
+
+    private void ApplyFontNameFromCombo()
+    {
+        var name = FontNameCombo.Text;
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return;
+        }
+        ApplyCharacterFormatting(style => style.FontName = name);
+    }
+
+    private void FontSizeCombo_LostFocus(object sender, RoutedEventArgs e) => ApplyFontSizeFromCombo();
+
+    private void FontSizeCombo_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter)
+        {
+            return;
+        }
+        ApplyFontSizeFromCombo();
+        SkCanvas.Focus();
+        e.Handled = true;
+    }
+
+    private void ApplyFontSizeFromCombo()
+    {
+        if (!double.TryParse(FontSizeCombo.Text, out var sizePt) || sizePt <= 0)
+        {
+            return;
+        }
+        ApplyCharacterFormatting(style => style.FontSizePt = sizePt);
+    }
+
+    /// <summary>
+    /// Inserts a new, empty text frame at a default size centred on the page (or the master being
+    /// edited, via <see cref="CurrentFrames"/>, same as every other add-a-frame action) and drops
+    /// straight into editing it — there was previously no way at all to create a text frame from
+    /// scratch, only to edit one that came from an imported .pub, which also blocked testing the
+    /// editor itself without a real document on hand.
+    /// </summary>
+    private void InsertTextFrameButton_Click(object sender, RoutedEventArgs e)
+    {
+        CommitTextEdit();
+
+        var story = new Story();
+        story.Paragraphs.Add(new Paragraph { Runs = { new Run() } });
+        _publication.Stories[story.Id] = story;
+
+        const double width = 220;
+        const double height = 120;
+        var frame = new TextFrame
+        {
+            StoryId = story.Id,
+            X = (_publication.PageWidthPt - width) / 2,
+            Y = (_publication.PageHeightPt - height) / 2,
+            Width = width,
+            Height = height,
+            ZOrder = CurrentFrames.Count == 0 ? 0 : CurrentFrames.Max(f => f.ZOrder) + 1,
+        };
+
+        _commandManager.Execute(new AddFrameCommand(CurrentFrames, frame));
+        _selectedFrames.Clear();
+        _selectedFrames.Add(frame);
+        BeginTextEdit(frame, new SKPoint((float)frame.X, (float)frame.Y));
+        StatusText.Text = "Inserted a text frame.";
+    }
+
     private void Window_TextInput(object sender, TextCompositionEventArgs e)
     {
         if (_editingFrame is null || string.IsNullOrEmpty(e.Text) || e.Text.Any(char.IsControl))
@@ -2066,13 +2177,68 @@ public partial class MainWindow : Window
         return new CaretPosition(caret.ParagraphIndex + 1, 0);
     }
 
-    /// <summary>Moves the caret to the nearest position on the visual line just above/below its current one, by X — not paragraph-aware, since a visual line can wrap mid-paragraph.</summary>
+    /// <summary>
+    /// Moves the caret to the equivalent X position on the visual line just above/below its current
+    /// one, found by the line's index rather than by probing a Y coordinate — the old probe (one point
+    /// above/below the current line) could land back on the same line whenever there was any gap above
+    /// or below it bigger than that, e.g. ordinary paragraph spacing (B1). Remembers the column
+    /// (<see cref="_desiredCaretX"/>) and which line it resolved to (<see cref="_caretLineAffinity"/>)
+    /// so a run of consecutive presses keeps its column (B3) and actually advances line by line even
+    /// from a wrapped-line boundary (B2), rather than resolving back to the line it just left.
+    /// Word-style, decided per the "decide, then document" note on this (B5): Up on the very first
+    /// line jumps to the start of the story, Down on the very last line to its end — not "nearest X on
+    /// the same line", which is what doing nothing here would look like.
+    /// </summary>
     private CaretPosition MoveCaretVertical(TextFrame frame, Story story, CaretPosition caret, bool up)
     {
         var layout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
-        var (x, top, height) = TextHitTester.GetCaretPoint(layout, caret);
-        var probeY = up ? top - 1 : top + height + 1;
-        return TextHitTester.HitTest(layout, x, probeY);
+        if (layout.Lines.Count == 0)
+        {
+            return caret;
+        }
+
+        var (caretX, _, _, lineIndex) = TextHitTester.GetCaretPoint(layout, caret, _caretLineAffinity);
+        if (lineIndex < 0)
+        {
+            return caret;
+        }
+
+        var x = _desiredCaretX ?? caretX;
+        _desiredCaretX = x;
+
+        var targetIndex = up ? lineIndex - 1 : lineIndex + 1;
+        if (targetIndex < 0)
+        {
+            _caretLineAffinity = 0;
+            return new CaretPosition(0, 0);
+        }
+        if (targetIndex >= layout.Lines.Count)
+        {
+            var lastParagraphIndex = story.Paragraphs.Count - 1;
+            _caretLineAffinity = layout.Lines.Count - 1;
+            return new CaretPosition(lastParagraphIndex, story.Paragraphs[lastParagraphIndex].PlainText.Length);
+        }
+
+        _caretLineAffinity = targetIndex;
+        var targetLine = layout.Lines[targetIndex];
+        return TextHitTester.HitTest(layout, x, targetLine.Top + targetLine.Height / 2);
+    }
+
+    /// <summary>Moves the caret to the start/end of its current *visual* line, not its paragraph (B4) — the two differ whenever the paragraph wraps onto more than one line.</summary>
+    private CaretPosition MoveCaretToLineEdge(TextFrame frame, Story story, CaretPosition caret, bool start)
+    {
+        var layout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
+        var (_, _, _, lineIndex) = TextHitTester.GetCaretPoint(layout, caret, _caretLineAffinity);
+        if (lineIndex < 0 || layout.Lines[lineIndex].Runs.Count == 0)
+        {
+            return caret;
+        }
+
+        var line = layout.Lines[lineIndex];
+        _caretLineAffinity = lineIndex;
+        return start
+            ? new CaretPosition(line.Runs[0].ParagraphIndex, line.Runs[0].CharStart)
+            : new CaretPosition(line.Runs[^1].ParagraphIndex, line.Runs[^1].CharStart + line.Runs[^1].CharLength);
     }
 
     /// <summary>Blinking caret for the frame currently being edited, in page-point space.</summary>
@@ -2085,7 +2251,7 @@ public partial class MainWindow : Window
 
         var story = _publication.Stories[frame.StoryId];
         var layout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
-        var (x, top, height) = TextHitTester.GetCaretPoint(layout, _caretPosition);
+        var (x, top, height, _) = TextHitTester.GetCaretPoint(layout, _caretPosition, _caretLineAffinity);
 
         using var paint = new SKPaint { Color = SKColors.Black, StrokeWidth = 1f / scale, IsAntialias = true };
         canvas.DrawLine(

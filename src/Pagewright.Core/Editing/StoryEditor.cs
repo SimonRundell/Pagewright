@@ -88,7 +88,7 @@ public static class StoryEditor
             var tailText = splitRun.Text[offsetInRun..];
             splitRun.Text = splitRun.Text[..offsetInRun];
 
-            newParagraph.Runs.Add(new Run { Text = tailText, Overrides = splitRun.Overrides });
+            newParagraph.Runs.Add(new Run { Text = tailText, Overrides = splitRun.Overrides?.Clone() });
             for (var i = runIndex + 1; i < paragraph.Runs.Count; i++)
             {
                 newParagraph.Runs.Add(paragraph.Runs[i]);
@@ -188,8 +188,13 @@ public static class StoryEditor
             for (var runIndex = fromRunIndex; runIndex < toRunIndex; runIndex++)
             {
                 var run = paragraph.Runs[runIndex];
-                run.Overrides ??= new CharacterStyle { Name = "(direct formatting)" };
-                apply(run.Overrides);
+                // Replace with a clone before mutating, even though SplitRunAt already clones on its
+                // own — a run touched here might not have been split at all (already starting and
+                // ending exactly on the range's edges), and could otherwise still be the same shared
+                // CharacterStyle instance as a sibling run or an undo snapshot taken before this call.
+                var overrides = run.Overrides?.Clone() ?? new CharacterStyle { Name = "(direct formatting)" };
+                apply(overrides);
+                run.Overrides = overrides;
             }
         }
     }
@@ -221,7 +226,7 @@ public static class StoryEditor
         var run = paragraph.Runs[runIndex];
         var tailText = run.Text[offsetInRun..];
         run.Text = run.Text[..offsetInRun];
-        paragraph.Runs.Insert(runIndex + 1, new Run { Text = tailText, Overrides = run.Overrides, IsPageNumberField = run.IsPageNumberField });
+        paragraph.Runs.Insert(runIndex + 1, new Run { Text = tailText, Overrides = run.Overrides?.Clone(), IsPageNumberField = run.IsPageNumberField });
     }
 
     private static void RemoveRangeInParagraph(Paragraph paragraph, int from, int to)
@@ -239,6 +244,67 @@ public static class StoryEditor
         }
     }
 
+    /// <summary>
+    /// True if two paragraph snapshots (e.g. a text-edit session's "before" and "after") have
+    /// identical text <em>and</em> run-level character formatting. Comparing <see cref="Paragraph.PlainText"/>
+    /// alone would miss a formatting-only edit — select a word, press Ctrl+B, change nothing else — and
+    /// a caller that uses "did the text change" to decide whether to push an undo command would then
+    /// silently discard that formatting.
+    /// </summary>
+    public static bool ParagraphsEqual(IReadOnlyList<Paragraph> a, IReadOnlyList<Paragraph> b)
+    {
+        if (a.Count != b.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i].StyleName != b[i].StyleName || !RunsEqual(a[i].Runs, b[i].Runs))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool RunsEqual(IReadOnlyList<Run> a, IReadOnlyList<Run> b)
+    {
+        if (a.Count != b.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i].Text != b[i].Text ||
+                a[i].IsPageNumberField != b[i].IsPageNumberField ||
+                !CharacterStylesEqual(a[i].Overrides, b[i].Overrides))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool CharacterStylesEqual(CharacterStyle? a, CharacterStyle? b)
+    {
+        if (a is null || b is null)
+        {
+            return a is null && b is null;
+        }
+
+        return a.Name == b.Name
+            && a.BasedOn == b.BasedOn
+            && a.FontName == b.FontName
+            && a.FontSizePt == b.FontSizePt
+            && a.Bold == b.Bold
+            && a.Italic == b.Italic
+            && a.Underline == b.Underline
+            && a.Color == b.Color
+            && a.Tracking == b.Tracking;
+    }
+
     /// <summary>Deep-clones paragraphs for an undo snapshot — Run/Paragraph are mutated in place while editing, so a plain list reference wouldn't capture the "before" state.</summary>
     public static List<Paragraph> CloneParagraphs(IEnumerable<Paragraph> paragraphs)
     {
@@ -248,7 +314,7 @@ public static class StoryEditor
             var clone = new Paragraph { StyleName = paragraph.StyleName, Overrides = paragraph.Overrides };
             foreach (var run in paragraph.Runs)
             {
-                clone.Runs.Add(new Run { Text = run.Text, Overrides = run.Overrides });
+                clone.Runs.Add(new Run { Text = run.Text, Overrides = run.Overrides?.Clone(), IsPageNumberField = run.IsPageNumberField });
             }
             clones.Add(clone);
         }

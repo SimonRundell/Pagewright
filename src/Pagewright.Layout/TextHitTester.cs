@@ -43,11 +43,22 @@ public static class TextHitTester
             : new CaretPosition(bestRun.ParagraphIndex, bestRun.CharStart + bestGapOffset);
     }
 
-    /// <summary>Finds the frame-local (X, Top, Height) of a caret position, for drawing it.</summary>
-    public static (double X, double Top, double Height) GetCaretPoint(FrameLayoutResult layout, CaretPosition caret)
+    /// <summary>
+    /// Finds the frame-local (X, Top, Height) of a caret position, for drawing it, plus the index of
+    /// the line it resolved to (for vertical caret movement, which needs to know which visual line it's
+    /// currently "on"). A character offset sitting exactly at a wrapped-line boundary matches two lines
+    /// at once (the end of one, the start of the next) — <paramref name="preferredLineIndex"/> breaks
+    /// that tie in favour of a remembered line (so Down from a wrap boundary doesn't keep resolving back
+    /// to the line it just left); with no preference, or if the preferred line isn't actually a match,
+    /// the first match in document order wins, same as before this parameter existed.
+    /// </summary>
+    public static (double X, double Top, double Height, int LineIndex) GetCaretPoint(FrameLayoutResult layout, CaretPosition caret, int? preferredLineIndex = null)
     {
-        foreach (var line in layout.Lines)
+        (double X, double Top, double Height, int LineIndex)? firstMatch = null;
+
+        for (var lineIndex = 0; lineIndex < layout.Lines.Count; lineIndex++)
         {
+            var line = layout.Lines[lineIndex];
             foreach (var run in line.Runs)
             {
                 if (run.ParagraphIndex != caret.ParagraphIndex ||
@@ -56,8 +67,19 @@ public static class TextHitTester
                     continue;
                 }
 
-                return (GlyphX(run, caret.CharOffset - run.CharStart), line.Top, line.Height);
+                var match = (GlyphX(run, caret.CharOffset - run.CharStart), line.Top, line.Height, lineIndex);
+                if (lineIndex == preferredLineIndex)
+                {
+                    return match;
+                }
+                firstMatch ??= match;
+                break;
             }
+        }
+
+        if (firstMatch is { } found)
+        {
+            return found;
         }
 
         // No laid-out line covers this caret (e.g. an empty trailing paragraph, which produces no
@@ -65,9 +87,9 @@ public static class TextHitTester
         if (layout.Lines.Count > 0)
         {
             var last = layout.Lines[^1];
-            return (last.X, last.Top + last.Height, last.Height);
+            return (last.X, last.Top + last.Height, last.Height, layout.Lines.Count - 1);
         }
-        return (0, 0, 12);
+        return (0, 0, 12, -1);
     }
 
     /// <summary>
