@@ -52,6 +52,12 @@
             <Button x:Name="ResetCropButton" Content="Reset crop" Margin="6" Padding="8,4" Click="ResetCropButton_Click" />
         </StackPanel>
 
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
+            <Button x:Name="AddHorizontalGuideButton" Content="Add horizontal guide" Margin="6" Padding="8,4" Click="AddHorizontalGuideButton_Click" />
+            <Button x:Name="AddVerticalGuideButton" Content="Add vertical guide" Margin="6" Padding="8,4" Click="AddVerticalGuideButton_Click" />
+            <TextBlock Text="Drag a guide off the page to remove it." Margin="12,0" VerticalAlignment="Center" Foreground="Gray" FontStyle="Italic" />
+        </StackPanel>
+
         <Border DockPanel.Dock="Left" Width="150" Background="#FFF5F5F5" BorderBrush="#FFCCCCCC" BorderThickness="0,0,1,0">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="ThumbnailPanel" Margin="6" />
@@ -70,12 +76,33 @@
             </ScrollViewer>
         </Border>
 
-        <Border Background="#FF808080">
-            <skia:SKElement x:Name="SkCanvas" PaintSurface="SkCanvas_PaintSurface"
-                             Focusable="True"
-                             MouseLeftButtonDown="SkCanvas_MouseLeftButtonDown"
-                             MouseMove="SkCanvas_MouseMove"
-                             MouseLeftButtonUp="SkCanvas_MouseLeftButtonUp" />
-        </Border>
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="20" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="20" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <Border Grid.Row="0" Grid.Column="0" Background="#FFE0E0E0" BorderBrush="#FFAAAAAA" BorderThickness="0,0,1,1" />
+
+            <Border Grid.Row="0" Grid.Column="1" Background="#FFE0E0E0" BorderBrush="#FFAAAAAA" BorderThickness="0,0,0,1">
+                <skia:SKElement x:Name="HorizontalRuler" PaintSurface="HorizontalRuler_PaintSurface" />
+            </Border>
+
+            <Border Grid.Row="1" Grid.Column="0" Background="#FFE0E0E0" BorderBrush="#FFAAAAAA" BorderThickness="0,0,1,0">
+                <skia:SKElement x:Name="VerticalRuler" PaintSurface="VerticalRuler_PaintSurface" />
+            </Border>
+
+            <Border Grid.Row="1" Grid.Column="1" Background="#FF808080">
+                <skia:SKElement x:Name="SkCanvas" PaintSurface="SkCanvas_PaintSurface"
+                                 Focusable="True"
+                                 MouseLeftButtonDown="SkCanvas_MouseLeftButtonDown"
+                                 MouseMove="SkCanvas_MouseMove"
+                                 MouseLeftButtonUp="SkCanvas_MouseLeftButtonUp" />
+            </Border>
+        </Grid>
     </DockPanel>
 </Window>

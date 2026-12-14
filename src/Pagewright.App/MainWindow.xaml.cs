@@ -57,6 +57,11 @@ public partial class MainWindow : Window
     private DocRectangle? _cropDragBeforeRectangle;
     private bool _suppressPictureControlsEvent;
 
+    private Guide? _draggedGuide;
+    private double _draggedGuideBeforePosition;
+    private const double SnapToleranceScreenPx = 6;
+    private const double GuideOffPageMarginPt = 20;
+
     private const double HandleScreenPx = 8;
     private const double MinFrameSizePt = 4;
 
@@ -68,6 +73,7 @@ public partial class MainWindow : Window
         None,
         Move,
         Marquee,
+        Guide,
         ResizeTopLeft,
         ResizeTop,
         ResizeTopRight,
@@ -85,7 +91,12 @@ public partial class MainWindow : Window
 
         _commandManager.StackChanged += (_, _) => UpdateUndoRedoButtons();
 
-        CompositionTarget.Rendering += (_, _) => SkCanvas.InvalidateVisual();
+        CompositionTarget.Rendering += (_, _) =>
+        {
+            SkCanvas.InvalidateVisual();
+            HorizontalRuler.InvalidateVisual();
+            VerticalRuler.InvalidateVisual();
+        };
         RebuildThumbnails();
         RebuildReportPanels();
         RefreshPageSizeCombo();
@@ -108,6 +119,11 @@ public partial class MainWindow : Window
         foreach (var overflowed in _renderer.LastOverflowedFrames)
         {
             DrawOverflowIndicator(canvas, overflowed, scale);
+        }
+
+        foreach (var guide in CurrentPage.Guides)
+        {
+            DrawGuide(canvas, guide, scale);
         }
 
         var drawHandles = _selectedFrames.Count == 1;
@@ -511,6 +527,16 @@ public partial class MainWindow : Window
         SkCanvas.Focus();
         var point = ScreenToPagePoint(e.GetPosition(SkCanvas));
 
+        if (HitTestGuide(point) is { } guide)
+        {
+            CommitTextEdit();
+            _draggedGuide = guide;
+            _draggedGuideBeforePosition = guide.Position;
+            _dragMode = DragMode.Guide;
+            SkCanvas.CaptureMouse();
+            return;
+        }
+
         if (_editingFrame is not null)
         {
             if (IsInsideFrame(_editingFrame, point))
@@ -589,6 +615,12 @@ public partial class MainWindow : Window
     {
         var point = ScreenToPagePoint(e.GetPosition(SkCanvas));
 
+        if (_dragMode == DragMode.Guide && _draggedGuide is { } draggedGuide)
+        {
+            draggedGuide.Position = draggedGuide.IsHorizontal ? point.Y : point.X;
+            return;
+        }
+
         if (_dragMode == DragMode.Marquee)
         {
             _marqueeCurrent = point;
@@ -607,6 +639,28 @@ public partial class MainWindow : Window
     private void SkCanvas_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         SkCanvas.ReleaseMouseCapture();
+
+        if (_dragMode == DragMode.Guide && _draggedGuide is { } draggedGuide)
+        {
+            var finalPosition = draggedGuide.Position;
+            draggedGuide.Position = _draggedGuideBeforePosition;
+
+            var pageLength = draggedGuide.IsHorizontal ? _publication.PageHeightPt : _publication.PageWidthPt;
+            var draggedOffPage = finalPosition < -GuideOffPageMarginPt || finalPosition > pageLength + GuideOffPageMarginPt;
+
+            if (draggedOffPage)
+            {
+                _commandManager.Execute(new RemoveGuideCommand(CurrentPage, draggedGuide));
+            }
+            else if (Math.Abs(finalPosition - _draggedGuideBeforePosition) > 0.01)
+            {
+                _commandManager.Execute(new SetGuidePositionCommand(draggedGuide, _draggedGuideBeforePosition, finalPosition));
+            }
+
+            _dragMode = DragMode.None;
+            _draggedGuide = null;
+            return;
+        }
 
         if (_dragMode == DragMode.Marquee)
         {
@@ -701,6 +755,18 @@ public partial class MainWindow : Window
         {
             var dx = current.X - _dragStartPagePoint.X;
             var dy = current.Y - _dragStartPagePoint.Y;
+
+            // Snap the whole selection together, from its combined bounding box, so a multi-select
+            // move doesn't snap each frame separately and break their relative alignment.
+            var minLeft = _selectedFrames.Min(f => _dragStartBoundsByFrame[f].Left);
+            var minTop = _selectedFrames.Min(f => _dragStartBoundsByFrame[f].Top);
+            var maxRight = _selectedFrames.Max(f => _dragStartBoundsByFrame[f].Right);
+            var maxBottom = _selectedFrames.Max(f => _dragStartBoundsByFrame[f].Bottom);
+
+            var tolerancePt = SnapTolerancePt();
+            dx += (float)(BestSnapDelta([minLeft + dx, maxRight + dx, (minLeft + maxRight) / 2 + dx], GuidePositions(horizontal: false), tolerancePt) ?? 0);
+            dy += (float)(BestSnapDelta([minTop + dy, maxBottom + dy, (minTop + maxBottom) / 2 + dy], GuidePositions(horizontal: true), tolerancePt) ?? 0);
+
             foreach (var frame in _selectedFrames)
             {
                 var (left, top, _, _) = _dragStartBoundsByFrame[frame];
@@ -729,10 +795,60 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Snap only the edge(s) actually being dragged — unlike Move, a resize must never shift the
+        // edges that are staying put.
+        var resizeTolerancePt = SnapTolerancePt();
+        if (MovesLeft(_dragMode)) newLeft = SnapCoordinate(newLeft, GuidePositions(horizontal: false), resizeTolerancePt);
+        if (MovesRight(_dragMode)) newRight = SnapCoordinate(newRight, GuidePositions(horizontal: false), resizeTolerancePt);
+        if (MovesTop(_dragMode)) newTop = SnapCoordinate(newTop, GuidePositions(horizontal: true), resizeTolerancePt);
+        if (MovesBottom(_dragMode)) newBottom = SnapCoordinate(newBottom, GuidePositions(horizontal: true), resizeTolerancePt);
+
         resizeFrame.X = Math.Min(newLeft, newRight);
         resizeFrame.Width = Math.Max(MinFrameSizePt, Math.Abs(newRight - newLeft));
         resizeFrame.Y = Math.Min(newTop, newBottom);
         resizeFrame.Height = Math.Max(MinFrameSizePt, Math.Abs(newBottom - newTop));
+    }
+
+    private double SnapTolerancePt() => SnapToleranceScreenPx / Math.Max(GetPageScale(), 0.0001);
+
+    /// <summary>Positions of this page's guides that constrain the given axis — a horizontal guide line constrains Y, a vertical one constrains X.</summary>
+    private IEnumerable<double> GuidePositions(bool horizontal) =>
+        CurrentPage.Guides.Where(g => g.IsHorizontal == horizontal).Select(g => g.Position);
+
+    private static double SnapCoordinate(double value, IEnumerable<double> guidePositions, double tolerancePt)
+    {
+        var best = value;
+        var bestDistance = tolerancePt;
+        foreach (var position in guidePositions)
+        {
+            var distance = Math.Abs(position - value);
+            if (distance <= bestDistance)
+            {
+                bestDistance = distance;
+                best = position;
+            }
+        }
+        return best;
+    }
+
+    /// <summary>The smallest adjustment, among every candidate coordinate and every guide, that would bring some candidate within tolerance of some guide — null if none are close enough to snap.</summary>
+    private static double? BestSnapDelta(double[] candidates, IEnumerable<double> guidePositions, double tolerancePt)
+    {
+        double? bestDelta = null;
+        var bestAbs = tolerancePt;
+        foreach (var position in guidePositions)
+        {
+            foreach (var candidate in candidates)
+            {
+                var delta = position - candidate;
+                if (Math.Abs(delta) <= bestAbs)
+                {
+                    bestAbs = Math.Abs(delta);
+                    bestDelta = delta;
+                }
+            }
+        }
+        return bestDelta;
     }
 
     /// <summary>
@@ -853,6 +969,22 @@ public partial class MainWindow : Window
         point.X >= frame.X && point.X <= frame.X + frame.Width &&
         point.Y >= frame.Y && point.Y <= frame.Y + frame.Height;
 
+    /// <summary>Finds a guide within a few screen pixels of the click, if any — checked before frame hit-testing, since a thin guide line is easy to miss if frames always took priority.</summary>
+    private Guide? HitTestGuide(SKPoint point)
+    {
+        var tolerancePt = SnapTolerancePt();
+        foreach (var guide in CurrentPage.Guides)
+        {
+            if (guide.IsHorizontal
+                ? Math.Abs(point.Y - guide.Position) <= tolerancePt && point.X >= 0 && point.X <= _publication.PageWidthPt
+                : Math.Abs(point.X - guide.Position) <= tolerancePt && point.Y >= 0 && point.Y <= _publication.PageHeightPt)
+            {
+                return guide;
+            }
+        }
+        return null;
+    }
+
     private DragMode HitTestHandle(Frame frame, SKPoint point)
     {
         var scale = GetPageScale();
@@ -955,6 +1087,88 @@ public partial class MainWindow : Window
 
         using var paint = new SKPaint { Style = SKPaintStyle.Fill, Color = SKColors.Red, IsAntialias = true };
         canvas.DrawPath(path, paint);
+    }
+
+    private void DrawGuide(SKCanvas canvas, Guide guide, float scale)
+    {
+        using var paint = new SKPaint
+        {
+            Color = SKColors.Magenta,
+            StrokeWidth = 1f / scale,
+            PathEffect = SKPathEffect.CreateDash([6f / scale, 4f / scale], 0),
+        };
+
+        if (guide.IsHorizontal)
+        {
+            canvas.DrawLine(0, (float)guide.Position, (float)_publication.PageWidthPt, (float)guide.Position, paint);
+        }
+        else
+        {
+            canvas.DrawLine((float)guide.Position, 0, (float)guide.Position, (float)_publication.PageHeightPt, paint);
+        }
+    }
+
+    // --- rulers and guides (DESIGN.md section 9 phase 2) -------------------------------------------
+
+    private void AddHorizontalGuideButton_Click(object sender, RoutedEventArgs e) =>
+        _commandManager.Execute(new AddGuideCommand(CurrentPage, new Guide { IsHorizontal = true, Position = _publication.PageHeightPt / 2 }));
+
+    private void AddVerticalGuideButton_Click(object sender, RoutedEventArgs e) =>
+        _commandManager.Execute(new AddGuideCommand(CurrentPage, new Guide { IsHorizontal = false, Position = _publication.PageWidthPt / 2 }));
+
+    private void HorizontalRuler_PaintSurface(object? sender, SKPaintSurfaceEventArgs e) =>
+        DrawRuler(e.Surface.Canvas, e.Info.Width, e.Info.Height, horizontal: true);
+
+    private void VerticalRuler_PaintSurface(object? sender, SKPaintSurfaceEventArgs e) =>
+        DrawRuler(e.Surface.Canvas, e.Info.Width, e.Info.Height, horizontal: false);
+
+    /// <summary>
+    /// Ticks every 10pt, labelled every 50pt, in points — the unit <see cref="Frame"/> geometry
+    /// already uses throughout the model, so a ruler reading matches what's stored with no
+    /// conversion. Uses the same <see cref="GetPageScale"/> as the main canvas, so a position here
+    /// lines up exactly with that position on the page.
+    /// </summary>
+    private void DrawRuler(SKCanvas canvas, int widthPx, int heightPx, bool horizontal)
+    {
+        canvas.Clear(new SKColor(0xE0, 0xE0, 0xE0));
+        var scale = GetPageScale();
+        if (scale <= 0)
+        {
+            return;
+        }
+
+        var pageLengthPt = horizontal ? _publication.PageWidthPt : _publication.PageHeightPt;
+        using var tickPaint = new SKPaint { Color = SKColors.Gray, StrokeWidth = 1 };
+        using var textPaint = new SKPaint { Color = SKColors.Black, IsAntialias = true };
+        using var font = new SKFont { Size = 9 };
+
+        for (var pt = 0; pt <= pageLengthPt; pt += 10)
+        {
+            var screenPos = (float)(pt * scale);
+            var isMajor = pt % 50 == 0;
+            var tickLength = isMajor ? 10f : 5f;
+
+            if (horizontal)
+            {
+                canvas.DrawLine(screenPos, heightPx - tickLength, screenPos, heightPx, tickPaint);
+                if (isMajor)
+                {
+                    canvas.DrawText(pt.ToString(), screenPos + 2, 10, font, textPaint);
+                }
+            }
+            else
+            {
+                canvas.DrawLine(widthPx - tickLength, screenPos, widthPx, screenPos, tickPaint);
+                if (isMajor)
+                {
+                    canvas.Save();
+                    canvas.Translate(9, screenPos - 2);
+                    canvas.RotateDegrees(-90);
+                    canvas.DrawText(pt.ToString(), 0, 0, font, textPaint);
+                    canvas.Restore();
+                }
+            }
+        }
     }
 
     private float GetPageScale()

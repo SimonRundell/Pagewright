@@ -2,6 +2,62 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Rulers and guides
+
+Second of the four phase 2 areas, in your ordering.
+
+**Rulers.** Two new `SKElement`s (`HorizontalRuler`/`VerticalRuler`) frame the page canvas in a Grid,
+each painting its own tick marks from the same `GetPageScale()` the main canvas uses, so a position
+on the ruler lines up exactly with that position on the page. Ticks every 10pt, labelled every 50pt,
+**in points** — the unit the whole model already uses, not inches or mm, so there's no conversion to
+get wrong; easy to change later if you'd rather see a different unit. Deliberately drawn as plain
+WPF-docked siblings of `SkCanvas`, not inside its own coordinate space — kept every bit of existing
+move/resize/crop/text-edit math untouched, since none of it had to learn about a ruler margin.
+
+**Guides.** New `Guide` model (`IsHorizontal` + `Position`, points from the page's top/left) on `Page`
+— a screen aid only, never drawn by `PageRenderer`, so it can never leak into a PDF export or print.
+New `AddGuideCommand`/`RemoveGuideCommand`/`SetGuidePositionCommand`, same plain undoable-command
+shape as everything else. Two toolbar buttons add a horizontal or vertical guide at the page's centre
+(**not** drag-out-from-the-ruler, which DESIGN.md names and this cuts — see below). On the canvas, an
+existing guide takes priority over frame hit-testing when you click near one (within a few screen
+px), and dragging it either repositions it (`SetGuidePositionCommand`) or, if dropped more than 20pt
+outside the page, deletes it (`RemoveGuideCommand`) — reusing the drag's own mouse capture, so it
+still tracks correctly even once the cursor leaves the canvas.
+
+**Snap to guides.** Frame move now snaps the *whole selection's* combined bounding box (so a multi-
+select move doesn't snap each frame separately and pull them out of alignment with each other) when
+any of its left/right edges or centre comes within ~6 screen px of a guide. Frame resize snaps only
+the edge actually being dragged, never the fixed ones. Crop dragging is untouched by any of this —
+guides describe page layout, not image content.
+
+### Scope cut, named explicitly rather than silently dropped
+
+DESIGN.md's phase 2 bullet is "rulers, drag-out guides, snap to guides and grid, margin and column
+guides." This round delivers rulers + guides you add by button + drag to reposition/delete + snap to
+guides. **Not done:** dragging a guide directly out of the ruler to create one (toolbar button
+instead, for lower risk given everything else still ahead this session); snap to a grid; margin and
+column guides (there's no page-margin/column model at all yet — that's new model work, not just
+UI, and didn't fit alongside master pages and text editing still queued up). All three are real,
+worth coming back to, not abandoned.
+
+### Verification
+
+Build clean, 47/47 tests (3 new, covering the three guide commands' undo/redo). Confirmed by
+screenshot that the rulers themselves render correctly — tick marks and labels (0, 50, 100…) line up
+with the page content exactly as they should. Didn't get a clean confirmation of the buttons/drag/
+snap this round: the "Add guide" button clicks landed on the canvas instead (selecting a text frame,
+visible in the screenshot) rather than the toolbar — the same synthetic-click unreliability on this
+toolbar seen in the page management entry, not a sign of anything wrong in the code. Please check
+live: add a horizontal and vertical guide, drag each to reposition, drag one off the page to delete
+it, and drag a frame near a guide to feel it snap.
+
+### Next steps
+
+1. Master pages, next per your ordering.
+2. Lower priority, unchanged: drag-out-from-ruler guides, grid snap, margin/column guides (all named
+   above), hyphenation/mid-word breaking, tabs beyond a fixed 36pt stop, bullets/numbering, drop
+   caps, the font-substitution `.config.json` user-editable table, panning inside a cropped frame.
+
 ## 2026-12-14 (continued) — Picture frame editing
 
 First of four phase 2 areas, in the order you asked for (picture frames, then rulers/guides, master

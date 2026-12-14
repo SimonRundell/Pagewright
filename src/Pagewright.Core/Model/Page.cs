@@ -20,4 +20,7 @@ public sealed class Page
 
     /// <summary>Non-null and shared with the facing page when this page is part of a two-page spread.</summary>
     public Guid? SpreadId { get; set; }
+
+    /// <summary>Drag-to-position alignment guides for this page (DESIGN.md section 9 phase 2); never rendered to PDF or print.</summary>
+    public List<Guide> Guides { get; } = new();
 }
