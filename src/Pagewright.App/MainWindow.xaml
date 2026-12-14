@@ -68,6 +68,12 @@
             <TextBlock x:Name="MasterEditingStatusText" Margin="12,0" VerticalAlignment="Center" FontWeight="Bold" Foreground="DarkRed" />
         </StackPanel>
 
+        <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Background="#FFEFEFEF">
+            <Button x:Name="BoldButton" Content="Bold" Margin="6" Padding="8,4" FontWeight="Bold" Click="BoldButton_Click" />
+            <Button x:Name="ItalicButton" Content="Italic" Margin="6" Padding="8,4" FontStyle="Italic" Click="ItalicButton_Click" />
+            <TextBlock Text="Select text, then Bold/Italic (or Ctrl+B/Ctrl+I) — also Ctrl+A/C/X/V, Home/End, Up/Down, Shift+arrows to select." Margin="12,0" VerticalAlignment="Center" Foreground="Gray" FontStyle="Italic" />
+        </StackPanel>
+
         <Border DockPanel.Dock="Left" Width="150" Background="#FFF5F5F5" BorderBrush="#FFCCCCCC" BorderThickness="0,0,1,0">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="ThumbnailPanel" Margin="6" />

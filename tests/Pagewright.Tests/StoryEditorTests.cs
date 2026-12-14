@@ -1,3 +1,4 @@
+using System.Linq;
 using Pagewright.Core.Editing;
 using Pagewright.Core.Model;
 using Xunit;
@@ -110,5 +111,70 @@ public class StoryEditorTests
         story.Paragraphs[0].Runs[0].Text = "Changed";
 
         Assert.Equal("Original", clone[0].PlainText);
+    }
+
+    [Fact]
+    public void GetPlainText_WithinOneParagraph_ReturnsSubstring()
+    {
+        var story = OneParagraphStory("Hello world");
+
+        Assert.Equal("lo wo", StoryEditor.GetPlainText(story, new CaretPosition(0, 3), new CaretPosition(0, 8)));
+
+        // Order-independent: the two ends can be given either way round.
+        Assert.Equal("lo wo", StoryEditor.GetPlainText(story, new CaretPosition(0, 8), new CaretPosition(0, 3)));
+    }
+
+    [Fact]
+    public void GetPlainText_AcrossParagraphs_JoinsWithNewline()
+    {
+        var story = new Story();
+        story.Paragraphs.Add(new Paragraph { Runs = { new Run { Text = "First" } } });
+        story.Paragraphs.Add(new Paragraph { Runs = { new Run { Text = "Second" } } });
+
+        var text = StoryEditor.GetPlainText(story, new CaretPosition(0, 2), new CaretPosition(1, 3));
+
+        Assert.Equal("rst\nSec", text);
+    }
+
+    [Fact]
+    public void DeleteRange_WithinOneParagraph_RemovesOnlyThatSpan()
+    {
+        var story = OneParagraphStory("Hello world");
+
+        var caret = StoryEditor.DeleteRange(story, new CaretPosition(0, 5), new CaretPosition(0, 11));
+
+        Assert.Equal("Hello", story.Paragraphs[0].PlainText);
+        Assert.Equal(new CaretPosition(0, 5), caret);
+    }
+
+    [Fact]
+    public void DeleteRange_AcrossParagraphs_MergesTheRemainingHalves()
+    {
+        var story = new Story();
+        story.Paragraphs.Add(new Paragraph { Runs = { new Run { Text = "First" } } });
+        story.Paragraphs.Add(new Paragraph { Runs = { new Run { Text = "Middle" } } });
+        story.Paragraphs.Add(new Paragraph { Runs = { new Run { Text = "Last" } } });
+
+        // Deletes from "Fir|st" through "La|st", given end-before-start to prove order doesn't matter.
+        var caret = StoryEditor.DeleteRange(story, new CaretPosition(2, 2), new CaretPosition(0, 3));
+
+        Assert.Single(story.Paragraphs);
+        Assert.Equal("First", story.Paragraphs[0].PlainText);
+        Assert.Equal(new CaretPosition(0, 3), caret);
+    }
+
+    [Fact]
+    public void ApplyCharacterStyle_SplitsRunsAtSelectionEdgesAndLeavesTextOutsideUntouched()
+    {
+        var story = OneParagraphStory("Hello world");
+
+        StoryEditor.ApplyCharacterStyle(story, new CaretPosition(0, 2), new CaretPosition(0, 7), style => style.Bold = true);
+
+        Assert.Equal("Hello world", story.Paragraphs[0].PlainText);
+        var runs = story.Paragraphs[0].Runs;
+        Assert.Equal(["He", "llo w", "orld"], runs.Select(r => r.Text));
+        Assert.Null(runs[0].Overrides);
+        Assert.True(runs[1].Overrides!.Bold);
+        Assert.Null(runs[2].Overrides);
     }
 }

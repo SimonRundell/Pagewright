@@ -100,6 +100,145 @@ public static class StoryEditor
         return new CaretPosition(caret.ParagraphIndex + 1, 0);
     }
 
+    /// <summary>Orders two caret positions so the first never comes after the second.</summary>
+    public static (CaretPosition Start, CaretPosition End) Normalize(CaretPosition a, CaretPosition b)
+    {
+        if (a.ParagraphIndex != b.ParagraphIndex)
+        {
+            return a.ParagraphIndex < b.ParagraphIndex ? (a, b) : (b, a);
+        }
+        return a.CharOffset <= b.CharOffset ? (a, b) : (b, a);
+    }
+
+    /// <summary>The plain text between two caret positions (in either order), paragraphs joined with <c>\n</c> — for Copy/Cut.</summary>
+    public static string GetPlainText(Story story, CaretPosition a, CaretPosition b)
+    {
+        var (start, end) = Normalize(a, b);
+        if (start == end)
+        {
+            return string.Empty;
+        }
+
+        if (start.ParagraphIndex == end.ParagraphIndex)
+        {
+            return story.Paragraphs[start.ParagraphIndex].PlainText[start.CharOffset..end.CharOffset];
+        }
+
+        var sb = new System.Text.StringBuilder();
+        sb.Append(story.Paragraphs[start.ParagraphIndex].PlainText[start.CharOffset..]);
+        for (var i = start.ParagraphIndex + 1; i < end.ParagraphIndex; i++)
+        {
+            sb.Append('\n').Append(story.Paragraphs[i].PlainText);
+        }
+        sb.Append('\n').Append(story.Paragraphs[end.ParagraphIndex].PlainText[..end.CharOffset]);
+        return sb.ToString();
+    }
+
+    /// <summary>Deletes everything between two caret positions (in either order), merging the paragraphs either end belonged to into one. Returns the (now collapsed) caret position — the range's start.</summary>
+    public static CaretPosition DeleteRange(Story story, CaretPosition a, CaretPosition b)
+    {
+        var (start, end) = Normalize(a, b);
+        if (start == end)
+        {
+            return start;
+        }
+
+        if (start.ParagraphIndex == end.ParagraphIndex)
+        {
+            RemoveRangeInParagraph(story.Paragraphs[start.ParagraphIndex], start.CharOffset, end.CharOffset);
+            return start;
+        }
+
+        var startParagraph = story.Paragraphs[start.ParagraphIndex];
+        var endParagraph = story.Paragraphs[end.ParagraphIndex];
+        RemoveRangeInParagraph(startParagraph, start.CharOffset, startParagraph.PlainText.Length);
+        RemoveRangeInParagraph(endParagraph, 0, end.CharOffset);
+        startParagraph.Runs.AddRange(endParagraph.Runs);
+        story.Paragraphs.RemoveRange(start.ParagraphIndex + 1, end.ParagraphIndex - start.ParagraphIndex);
+        return start;
+    }
+
+    /// <summary>
+    /// Applies a character-style change to everything between two caret positions (in either order),
+    /// splitting runs at the range's edges first so the change never spills onto text outside it.
+    /// </summary>
+    public static void ApplyCharacterStyle(Story story, CaretPosition a, CaretPosition b, Action<CharacterStyle> apply)
+    {
+        var (start, end) = Normalize(a, b);
+        if (start == end)
+        {
+            return;
+        }
+
+        for (var paragraphIndex = start.ParagraphIndex; paragraphIndex <= end.ParagraphIndex; paragraphIndex++)
+        {
+            var paragraph = story.Paragraphs[paragraphIndex];
+            var from = paragraphIndex == start.ParagraphIndex ? start.CharOffset : 0;
+            var to = paragraphIndex == end.ParagraphIndex ? end.CharOffset : paragraph.PlainText.Length;
+            if (to <= from)
+            {
+                continue;
+            }
+
+            SplitRunAt(paragraph, from);
+            SplitRunAt(paragraph, to);
+
+            var fromRunIndex = LocateRunStartingAt(paragraph, from);
+            var toRunIndex = to >= paragraph.PlainText.Length ? paragraph.Runs.Count : LocateRunStartingAt(paragraph, to);
+            for (var runIndex = fromRunIndex; runIndex < toRunIndex; runIndex++)
+            {
+                var run = paragraph.Runs[runIndex];
+                run.Overrides ??= new CharacterStyle { Name = "(direct formatting)" };
+                apply(run.Overrides);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The index of the run that starts exactly at <paramref name="charOffset"/>, assuming a run
+    /// boundary already falls there (as <see cref="SplitRunAt"/> guarantees). <see cref="LocateRun"/>
+    /// alone isn't enough here: at an exact boundary it resolves to the end of the *earlier* run
+    /// (cref <see cref="LocateRun"/>'s own "at or past the last run" tie-break), not the start of the
+    /// one after it, which is what a range's edge actually needs.
+    /// </summary>
+    private static int LocateRunStartingAt(Paragraph paragraph, int charOffset)
+    {
+        var (runIndex, offsetInRun) = LocateRun(paragraph, charOffset);
+        return offsetInRun == 0 || runIndex >= paragraph.Runs.Count
+            ? runIndex
+            : runIndex + 1;
+    }
+
+    /// <summary>Splits the run straddling a character offset into two runs with identical overrides, so the offset falls exactly on a run boundary. A no-op if it already does.</summary>
+    private static void SplitRunAt(Paragraph paragraph, int charOffset)
+    {
+        var (runIndex, offsetInRun) = LocateRun(paragraph, charOffset);
+        if (runIndex >= paragraph.Runs.Count || offsetInRun == 0)
+        {
+            return;
+        }
+
+        var run = paragraph.Runs[runIndex];
+        var tailText = run.Text[offsetInRun..];
+        run.Text = run.Text[..offsetInRun];
+        paragraph.Runs.Insert(runIndex + 1, new Run { Text = tailText, Overrides = run.Overrides, IsPageNumberField = run.IsPageNumberField });
+    }
+
+    private static void RemoveRangeInParagraph(Paragraph paragraph, int from, int to)
+    {
+        if (to <= from)
+        {
+            return;
+        }
+
+        // Deletes one character at a time via the existing single-char helper — simple and correct;
+        // selections in an interactively-edited frame are never long enough for this to matter.
+        for (var i = 0; i < to - from; i++)
+        {
+            DeleteOneChar(paragraph, from);
+        }
+    }
+
     /// <summary>Deep-clones paragraphs for an undo snapshot — Run/Paragraph are mutated in place while editing, so a plain list reference wouldn't capture the "before" state.</summary>
     public static List<Paragraph> CloneParagraphs(IEnumerable<Paragraph> paragraphs)
     {

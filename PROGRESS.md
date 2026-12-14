@@ -2,6 +2,70 @@
 
 Tracks work against DESIGN.md. Newest entries first. Each entry says what changed, why, and what it means for the next step.
 
+## 2026-12-14 (continued) — Round out text editing (in progress, paused here)
+
+Fourth and last of the four phase 2 areas, in your ordering. Session paused mid-slice at your request
+before any live verification or commit — this entry exists so the next session can pick straight back
+up. Build is clean and all 59 tests pass right now, but **none of this has been run in the app yet**,
+only unit-tested and screenshot-checked for earlier areas this session — this area has had neither.
+
+**What's implemented:**
+- **Home/End**, and **Up/Down** (via a new `MoveCaretVertical` that probes a line's worth above/below
+  the current caret's X through the existing `TextHitTester.HitTest` — not paragraph-aware, since a
+  visual line can wrap mid-paragraph, which matches how Left/Right already worked).
+- **Range selection**: `_selectionAnchor` field alongside `_caretPosition`. Shift+Left/Right/Up/Down/
+  Home/End extend a selection (anchoring at wherever the caret was before the keypress, if nothing
+  was already selected); a plain arrow collapses it. Click-drag inside the frame being edited also
+  selects (mouse-down sets both caret and anchor to the click point, mouse-move while
+  `_selectingByMouse` updates just the caret). Drawn as a translucent rect per visual line via new
+  `TextHitTester.GetSelectionRects`. Backspace/Delete/typing/Enter all delete the selection first if
+  one exists, via new `StoryEditor.DeleteRange`.
+- **Cut/Copy/Paste**: Ctrl+C/X copy or cut the selection's plain text to the Windows clipboard (new
+  `StoryEditor.GetPlainText`); Ctrl+V pastes plain text, splitting on newlines into paragraph breaks.
+  Ctrl+A selects the whole frame's story. No rich-text/formatted clipboard round-trip — plain text
+  only, consistent with "character formatting UI is a separate, not-yet-built item" noted in
+  `StoryEditor`'s own doc comment.
+- **Character formatting UI**: Bold/Italic toolbar buttons (also Ctrl+B/Ctrl+I) apply to the current
+  selection via new `StoryEditor.ApplyCharacterStyle`, which splits runs at the selection's edges
+  first so the change never spills onto text outside it. Each run toggles its *own* current state
+  independently rather than the whole selection snapping to one value — simpler, and correct enough
+  for a selection that's already uniformly bold/italic, which is the common case.
+
+**A real bug found and fixed before anything was committed**: `ApplyCharacterStyle`'s run-index
+lookup after splitting used `StoryEditor`'s private `LocateRun` directly, which — at an exact run
+boundary — resolves to the *end* of the earlier run, not the *start* of the one after it (that's
+`LocateRun`'s documented tie-break for its own normal callers, which all want "which run does this
+caret sit inside", not "which run starts here"). That silently included one run too many: applying
+Bold to "llo w" in "He|llo w|orld" also bolded "orld". Fixed with a new `LocateRunStartingAt` that
+corrects for the boundary case, plus a dedicated end-of-paragraph case (`to >= PlainText.Length` →
+`Runs.Count`, since there's no "next run" to resolve to there). Caught by
+`ApplyCharacterStyle_SplitsRunsAtSelectionEdgesAndLeavesTextOutsideUntouched` and the two new
+`GetSelectionRects` tests (wrong width from the same kind of off-by-one, different code path) —
+exactly the kind of boundary mistake unit tests are for; glad they were written before the first
+screenshot check rather than after.
+
+### Verification
+
+Build clean, 59/59 tests (8 new: `GetPlainText`, `DeleteRange` within/across paragraphs,
+`ApplyCharacterStyle`'s run-splitting, and `GetSelectionRects`'s three cases). **Nothing in this
+area has been opened in the running app yet** — no screenshot, no live keystroke, no mouse-drag
+selection. That's the very next thing to do next session, before writing any more code here:
+double-click into a text frame and check, in order, Home/End, Up/Down across wrapped lines,
+Shift+arrows extending a selection, drag-selecting with the mouse, Backspace/Delete/typing over a
+selection, Ctrl+A/C/X/V, and Bold/Italic on a selection (both the toolbar buttons and Ctrl+B/Ctrl+I).
+
+### Next steps
+
+1. Live-verify everything above in the running app (see Verification) before touching more code.
+2. Once verified, write the normal commit for this slice — nothing has been committed yet; the
+   working tree currently holds this area's changes alongside the already-committed master-pages
+   work from earlier today.
+3. After that, phase 2's four areas (picture frame editing, rulers/guides, master pages, round out
+   text editing) are all at least started — worth a decision on what's next: closing the remaining
+   named gaps (drag-out-from-ruler guides, grid snap, margin/column guides, renaming a master,
+   mid-sentence page-number field insertion, pasting rich text, uniform rather than per-run Bold/
+   Italic toggling) versus moving on to a different DESIGN.md phase.
+
 ## 2026-12-14 (continued) — Master pages
 
 Third of the four phase 2 areas, in your ordering. The model already had `MasterPage` and

@@ -78,4 +78,36 @@ public class TextHitTesterTests
         Assert.Equal(0, x);
         Assert.Equal(0, top);
     }
+
+    [Fact]
+    public void GetSelectionRects_WithinOneLine_ReturnsOneRectSpanningTheSelectedGlyphs()
+    {
+        var layout = OneLineHelloLayout();
+
+        var rects = TextHitTester.GetSelectionRects(layout, new CaretPosition(0, 1), new CaretPosition(0, 4));
+
+        var rect = Assert.Single(rects);
+        Assert.Equal((10d, 2d, 30d, 14d), rect);
+    }
+
+    [Fact]
+    public void GetSelectionRects_EndGivenBeforeStart_StillReturnsTheSameRect()
+    {
+        var layout = OneLineHelloLayout();
+
+        var rects = TextHitTester.GetSelectionRects(layout, new CaretPosition(0, 4), new CaretPosition(0, 1));
+
+        var rect = Assert.Single(rects);
+        Assert.Equal((10d, 2d, 30d, 14d), rect);
+    }
+
+    [Fact]
+    public void GetSelectionRects_CollapsedSelection_ReturnsNoRects()
+    {
+        var layout = OneLineHelloLayout();
+
+        var rects = TextHitTester.GetSelectionRects(layout, new CaretPosition(0, 2), new CaretPosition(0, 2));
+
+        Assert.Empty(rects);
+    }
 }

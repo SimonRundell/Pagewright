@@ -49,6 +49,8 @@ public partial class MainWindow : Window
 
     private TextFrame? _editingFrame;
     private CaretPosition _caretPosition;
+    private CaretPosition? _selectionAnchor;
+    private bool _selectingByMouse;
     private List<Paragraph>? _textEditBeforeSnapshot;
     private double _textEditBeforeHeight;
 
@@ -161,7 +163,14 @@ public partial class MainWindow : Window
 
         if (_editingFrame is not null && CurrentFrames.Contains(_editingFrame))
         {
-            DrawTextCaret(canvas, _editingFrame, scale);
+            if (HasSelection)
+            {
+                DrawTextSelection(canvas, _editingFrame);
+            }
+            else
+            {
+                DrawTextCaret(canvas, _editingFrame, scale);
+            }
         }
 
         canvas.Restore();
@@ -718,11 +727,15 @@ public partial class MainWindow : Window
         {
             if (IsInsideFrame(_editingFrame, point))
             {
-                // Still editing the same frame — just move the caret to the click, don't fall
-                // through to selection/drag logic at all.
+                // Still editing the same frame — move the caret to the click and start a possible
+                // drag-to-select (SkCanvas_MouseMove extends it; a click with no drag just collapses
+                // to a plain caret, same as before). Doesn't fall through to frame selection/drag at all.
                 var story = _publication.Stories[_editingFrame.StoryId];
                 var layout = _layoutEngine.Layout(story, _editingFrame, _publication.Styles, _publication.FontScheme);
                 _caretPosition = TextHitTester.HitTest(layout, point.X - _editingFrame.X, point.Y - _editingFrame.Y);
+                _selectionAnchor = _caretPosition;
+                _selectingByMouse = true;
+                SkCanvas.CaptureMouse();
                 return;
             }
 
@@ -792,6 +805,14 @@ public partial class MainWindow : Window
     {
         var point = ScreenToPagePoint(e.GetPosition(SkCanvas));
 
+        if (_selectingByMouse && _editingFrame is { } editingFrame)
+        {
+            var story = _publication.Stories[editingFrame.StoryId];
+            var layout = _layoutEngine.Layout(story, editingFrame, _publication.Styles, _publication.FontScheme);
+            _caretPosition = TextHitTester.HitTest(layout, point.X - editingFrame.X, point.Y - editingFrame.Y);
+            return;
+        }
+
         if (_dragMode == DragMode.Guide && _draggedGuide is { } draggedGuide)
         {
             draggedGuide.Position = draggedGuide.IsHorizontal ? point.Y : point.X;
@@ -816,6 +837,12 @@ public partial class MainWindow : Window
     private void SkCanvas_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         SkCanvas.ReleaseMouseCapture();
+
+        if (_selectingByMouse)
+        {
+            _selectingByMouse = false;
+            return;
+        }
 
         if (_dragMode == DragMode.Guide && _draggedGuide is { } draggedGuide)
         {
@@ -1685,6 +1712,7 @@ public partial class MainWindow : Window
 
         var layout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
         _caretPosition = TextHitTester.HitTest(layout, clickPointPage.X - frame.X, clickPointPage.Y - frame.Y);
+        _selectionAnchor = null;
     }
 
     /// <summary>
@@ -1706,6 +1734,7 @@ public partial class MainWindow : Window
         var beforeHeight = _textEditBeforeHeight;
         _editingFrame = null;
         _textEditBeforeSnapshot = null;
+        _selectionAnchor = null;
 
         if (!_publication.Stories.TryGetValue(frame.StoryId, out var story))
         {
@@ -1782,6 +1811,39 @@ public partial class MainWindow : Window
     {
         var frame = _editingFrame!;
         var story = _publication.Stories[frame.StoryId];
+        var shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+        var previousCaret = _caretPosition;
+
+        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
+        {
+            switch (e.Key)
+            {
+                case Key.A:
+                    SelectAll(story);
+                    e.Handled = true;
+                    return;
+                case Key.C:
+                    CopySelection(story);
+                    e.Handled = true;
+                    return;
+                case Key.X:
+                    CutSelection(frame, story);
+                    e.Handled = true;
+                    return;
+                case Key.V:
+                    PasteIntoStory(frame, story);
+                    e.Handled = true;
+                    return;
+                case Key.B:
+                    ApplyCharacterFormatting(style => style.Bold = !(style.Bold ?? false));
+                    e.Handled = true;
+                    return;
+                case Key.I:
+                    ApplyCharacterFormatting(style => style.Italic = !(style.Italic ?? false));
+                    e.Handled = true;
+                    return;
+            }
+        }
 
         switch (e.Key)
         {
@@ -1789,31 +1851,173 @@ public partial class MainWindow : Window
                 CommitTextEdit();
                 break;
             case Key.Back:
-                if (StoryEditor.DeleteBackward(story, _caretPosition) is { } afterBackspace)
-                {
-                    _caretPosition = afterBackspace;
-                }
-                GrowFrameIfOverflowing(frame, story);
+                DeleteSelectionOrBackward(frame, story);
                 break;
             case Key.Delete:
-                StoryEditor.DeleteForward(story, _caretPosition);
-                GrowFrameIfOverflowing(frame, story);
+                DeleteSelectionOrForward(frame, story);
                 break;
             case Key.Enter:
+                if (HasSelection)
+                {
+                    _caretPosition = StoryEditor.DeleteRange(story, _selectionAnchor!.Value, _caretPosition);
+                    _selectionAnchor = null;
+                }
                 _caretPosition = StoryEditor.InsertParagraphBreak(story, _caretPosition);
                 GrowFrameIfOverflowing(frame, story);
                 break;
             case Key.Left:
-                _caretPosition = MoveCaretLeft(story, _caretPosition);
+                SetCaret(MoveCaretLeft(story, _caretPosition), shift, previousCaret);
                 break;
             case Key.Right:
-                _caretPosition = MoveCaretRight(story, _caretPosition);
+                SetCaret(MoveCaretRight(story, _caretPosition), shift, previousCaret);
+                break;
+            case Key.Up:
+                SetCaret(MoveCaretVertical(frame, story, _caretPosition, up: true), shift, previousCaret);
+                break;
+            case Key.Down:
+                SetCaret(MoveCaretVertical(frame, story, _caretPosition, up: false), shift, previousCaret);
+                break;
+            case Key.Home:
+                SetCaret(_caretPosition with { CharOffset = 0 }, shift, previousCaret);
+                break;
+            case Key.End:
+                SetCaret(_caretPosition with { CharOffset = story.Paragraphs[_caretPosition.ParagraphIndex].PlainText.Length }, shift, previousCaret);
                 break;
             default:
                 return;
         }
 
         e.Handled = true;
+    }
+
+    /// <summary>A plain arrow/Home/End collapses any selection to the new caret; holding Shift extends it instead, anchoring at wherever the caret was before this keypress if nothing was already selected.</summary>
+    private void SetCaret(CaretPosition newPosition, bool extendSelection, CaretPosition previousCaret)
+    {
+        _selectionAnchor = extendSelection ? _selectionAnchor ?? previousCaret : null;
+        _caretPosition = newPosition;
+    }
+
+    private void DeleteSelectionOrBackward(TextFrame frame, Story story)
+    {
+        if (HasSelection)
+        {
+            _caretPosition = StoryEditor.DeleteRange(story, _selectionAnchor!.Value, _caretPosition);
+            _selectionAnchor = null;
+        }
+        else if (StoryEditor.DeleteBackward(story, _caretPosition) is { } afterBackspace)
+        {
+            _caretPosition = afterBackspace;
+        }
+        GrowFrameIfOverflowing(frame, story);
+    }
+
+    private void DeleteSelectionOrForward(TextFrame frame, Story story)
+    {
+        if (HasSelection)
+        {
+            _caretPosition = StoryEditor.DeleteRange(story, _selectionAnchor!.Value, _caretPosition);
+            _selectionAnchor = null;
+        }
+        else
+        {
+            StoryEditor.DeleteForward(story, _caretPosition);
+        }
+        GrowFrameIfOverflowing(frame, story);
+    }
+
+    private void SelectAll(Story story)
+    {
+        if (story.Paragraphs.Count == 0)
+        {
+            return;
+        }
+
+        _selectionAnchor = new CaretPosition(0, 0);
+        var lastIndex = story.Paragraphs.Count - 1;
+        _caretPosition = new CaretPosition(lastIndex, story.Paragraphs[lastIndex].PlainText.Length);
+    }
+
+    private void CopySelection(Story story)
+    {
+        if (_selectionAnchor is not { } anchor)
+        {
+            return;
+        }
+
+        var text = StoryEditor.GetPlainText(story, anchor, _caretPosition);
+        if (text.Length > 0)
+        {
+            Clipboard.SetText(text);
+        }
+    }
+
+    private void CutSelection(TextFrame frame, Story story)
+    {
+        if (_selectionAnchor is not { } anchor)
+        {
+            return;
+        }
+
+        var text = StoryEditor.GetPlainText(story, anchor, _caretPosition);
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        Clipboard.SetText(text);
+        _caretPosition = StoryEditor.DeleteRange(story, anchor, _caretPosition);
+        _selectionAnchor = null;
+        GrowFrameIfOverflowing(frame, story);
+    }
+
+    /// <summary>Plain-text paste only — a pasted run always inherits whatever's at the caret, same as typing (DESIGN.md's character-formatting UI doesn't carry formatting in from outside the document).</summary>
+    private void PasteIntoStory(TextFrame frame, Story story)
+    {
+        if (!Clipboard.ContainsText())
+        {
+            return;
+        }
+
+        var text = Clipboard.GetText();
+        if (string.IsNullOrEmpty(text))
+        {
+            return;
+        }
+
+        if (_selectionAnchor is { } anchor)
+        {
+            _caretPosition = StoryEditor.DeleteRange(story, anchor, _caretPosition);
+            _selectionAnchor = null;
+        }
+
+        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (i > 0)
+            {
+                _caretPosition = StoryEditor.InsertParagraphBreak(story, _caretPosition);
+            }
+            _caretPosition = StoryEditor.InsertText(story, _caretPosition, lines[i]);
+        }
+
+        GrowFrameIfOverflowing(frame, story);
+    }
+
+    private void BoldButton_Click(object sender, RoutedEventArgs e) => ApplyCharacterFormatting(style => style.Bold = !(style.Bold ?? false));
+
+    private void ItalicButton_Click(object sender, RoutedEventArgs e) => ApplyCharacterFormatting(style => style.Italic = !(style.Italic ?? false));
+
+    /// <summary>Each run in the selection toggles its own current state independently rather than all snapping to one value — simpler, and correct enough for a selection that's already uniformly bold/italic (the common case).</summary>
+    private void ApplyCharacterFormatting(Action<CharacterStyle> apply)
+    {
+        if (_editingFrame is null || _selectionAnchor is not { } anchor)
+        {
+            StatusText.Text = "Select some text first.";
+            return;
+        }
+
+        var story = _publication.Stories[_editingFrame.StoryId];
+        StoryEditor.ApplyCharacterStyle(story, anchor, _caretPosition, apply);
     }
 
     private void Window_TextInput(object sender, TextCompositionEventArgs e)
@@ -1824,6 +2028,11 @@ public partial class MainWindow : Window
         }
 
         var story = _publication.Stories[_editingFrame.StoryId];
+        if (_selectionAnchor is { } anchor)
+        {
+            _caretPosition = StoryEditor.DeleteRange(story, anchor, _caretPosition);
+            _selectionAnchor = null;
+        }
         _caretPosition = StoryEditor.InsertText(story, _caretPosition, e.Text);
         GrowFrameIfOverflowing(_editingFrame, story);
         e.Handled = true;
@@ -1857,6 +2066,15 @@ public partial class MainWindow : Window
         return new CaretPosition(caret.ParagraphIndex + 1, 0);
     }
 
+    /// <summary>Moves the caret to the nearest position on the visual line just above/below its current one, by X — not paragraph-aware, since a visual line can wrap mid-paragraph.</summary>
+    private CaretPosition MoveCaretVertical(TextFrame frame, Story story, CaretPosition caret, bool up)
+    {
+        var layout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
+        var (x, top, height) = TextHitTester.GetCaretPoint(layout, caret);
+        var probeY = up ? top - 1 : top + height + 1;
+        return TextHitTester.HitTest(layout, x, probeY);
+    }
+
     /// <summary>Blinking caret for the frame currently being edited, in page-point space.</summary>
     private void DrawTextCaret(SKCanvas canvas, TextFrame frame, float scale)
     {
@@ -1874,6 +2092,25 @@ public partial class MainWindow : Window
             (float)(frame.X + x), (float)(frame.Y + top),
             (float)(frame.X + x), (float)(frame.Y + top + height),
             paint);
+    }
+
+    private bool HasSelection => _selectionAnchor is { } anchor && anchor != _caretPosition;
+
+    private void DrawTextSelection(SKCanvas canvas, TextFrame frame)
+    {
+        if (_selectionAnchor is not { } anchor)
+        {
+            return;
+        }
+
+        var story = _publication.Stories[frame.StoryId];
+        var layout = _layoutEngine.Layout(story, frame, _publication.Styles, _publication.FontScheme);
+
+        using var paint = new SKPaint { Color = new SKColor(0x3A, 0x8C, 0xE0, 0x80), Style = SKPaintStyle.Fill };
+        foreach (var (x, top, width, height) in TextHitTester.GetSelectionRects(layout, anchor, _caretPosition))
+        {
+            canvas.DrawRect(SKRect.Create((float)(frame.X + x), (float)(frame.Y + top), (float)width, (float)height), paint);
+        }
     }
 
     private void ExportPdfButton_Click(object sender, RoutedEventArgs e)
