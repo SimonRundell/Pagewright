@@ -1,0 +1,22 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Pagewright.Core\Pagewright.Core.csproj" />
+    <ProjectReference Include="..\Pagewright.Layout\Pagewright.Layout.csproj" />
+    <ProjectReference Include="..\Pagewright.Render\Pagewright.Render.csproj" />
+    <ProjectReference Include="..\Pagewright.Import.Pub\Pagewright.Import.Pub.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp.Views.WPF" Version="4.159.0" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+
+</Project>

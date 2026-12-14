@@ -1,0 +1,76 @@
+using Pagewright.Core.Model;
+
+namespace Pagewright.Core.Commands;
+
+/// <summary>Moves and/or resizes a frame to new bounds, restoring the previous bounds on undo.</summary>
+public sealed class SetFrameBoundsCommand : ICommand
+{
+    private readonly Frame _frame;
+    private readonly (double X, double Y, double Width, double Height) _oldBounds;
+    private readonly (double X, double Y, double Width, double Height) _newBounds;
+
+    public string Description { get; }
+
+    public SetFrameBoundsCommand(Frame frame, double x, double y, double width, double height, string description = "Move or resize")
+    {
+        _frame = frame;
+        _oldBounds = (frame.X, frame.Y, frame.Width, frame.Height);
+        _newBounds = (x, y, width, height);
+        Description = description;
+    }
+
+    public void Execute() => Apply(_newBounds);
+
+    public void Undo() => Apply(_oldBounds);
+
+    private void Apply((double X, double Y, double Width, double Height) bounds)
+    {
+        _frame.X = bounds.X;
+        _frame.Y = bounds.Y;
+        _frame.Width = bounds.Width;
+        _frame.Height = bounds.Height;
+    }
+}
+
+/// <summary>Adds a frame to a page, removing it again on undo.</summary>
+public sealed class AddFrameCommand : ICommand
+{
+    private readonly Page _page;
+    private readonly Frame _frame;
+
+    public string Description => "Add frame";
+
+    public AddFrameCommand(Page page, Frame frame)
+    {
+        _page = page;
+        _frame = frame;
+    }
+
+    public void Execute() => _page.Frames.Add(_frame);
+
+    public void Undo() => _page.Frames.Remove(_frame);
+}
+
+/// <summary>Removes a frame from a page, restoring it at its original index on undo.</summary>
+public sealed class DeleteFrameCommand : ICommand
+{
+    private readonly Page _page;
+    private readonly Frame _frame;
+    private int _index;
+
+    public string Description => "Delete frame";
+
+    public DeleteFrameCommand(Page page, Frame frame)
+    {
+        _page = page;
+        _frame = frame;
+    }
+
+    public void Execute()
+    {
+        _index = _page.Frames.IndexOf(_frame);
+        _page.Frames.Remove(_frame);
+    }
+
+    public void Undo() => _page.Frames.Insert(Math.Clamp(_index, 0, _page.Frames.Count), _frame);
+}

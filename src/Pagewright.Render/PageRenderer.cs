@@ -1,0 +1,265 @@
+using Pagewright.Core.Model;
+using SkiaSharp;
+
+namespace Pagewright.Render;
+
+/// <summary>
+/// Draws a <see cref="Page"/> onto any <see cref="SKCanvas"/> — screen, PDF page or print bitmap all go
+/// through this one path so output matches across the three (DESIGN.md section 7).
+/// </summary>
+public sealed class PageRenderer
+{
+    /// <summary>Draws the page's master background (if any) followed by its own frames, in z-order.</summary>
+    public void Render(SKCanvas canvas, Publication publication, Page page)
+    {
+        canvas.Clear(SKColors.White);
+
+        if (page.MasterPageId is Guid masterId)
+        {
+            var master = publication.MasterPages.FirstOrDefault(m => m.Id == masterId);
+            if (master is not null)
+            {
+                RenderFrames(canvas, publication, master.Frames);
+            }
+        }
+
+        RenderFrames(canvas, publication, page.Frames);
+    }
+
+    private void RenderFrames(SKCanvas canvas, Publication publication, IReadOnlyList<Frame> frames)
+    {
+        foreach (var frame in frames.OrderBy(f => f.ZOrder))
+        {
+            RenderFrame(canvas, publication, frame);
+        }
+    }
+
+    private void RenderFrame(SKCanvas canvas, Publication publication, Frame frame)
+    {
+        canvas.Save();
+
+        var centerX = (float)(frame.X + frame.Width / 2);
+        var centerY = (float)(frame.Y + frame.Height / 2);
+        canvas.RotateDegrees((float)frame.RotationDegrees, centerX, centerY);
+
+        switch (frame)
+        {
+            case ShapeFrame shape:
+                RenderShape(canvas, shape);
+                break;
+            case LineFrame line:
+                RenderLine(canvas, line);
+                break;
+            case PictureFrame picture:
+                RenderPicturePlaceholder(canvas, publication, picture);
+                break;
+            case TextFrame text:
+                RenderTextPlaceholder(canvas, publication, text);
+                break;
+            case TableFrame table:
+                RenderTablePlaceholder(canvas, table);
+                break;
+        }
+
+        canvas.Restore();
+    }
+
+    private static SKRect FrameRect(Frame frame) =>
+        new((float)frame.X, (float)frame.Y, (float)(frame.X + frame.Width), (float)(frame.Y + frame.Height));
+
+    private static void RenderShape(SKCanvas canvas, ShapeFrame shape)
+    {
+        var rect = FrameRect(shape);
+
+        using var path = shape.PresetKind switch
+        {
+            PresetShapeKind.Ellipse => EllipsePath(rect),
+            PresetShapeKind.RoundedRectangle => RoundedRectPath(rect),
+            PresetShapeKind.Custom when shape.CustomPath is not null => CustomPath(shape.CustomPath, shape.X, shape.Y),
+            _ => RectPath(rect),
+        };
+
+        if (shape.Shadow.IsVisible)
+        {
+            using var shadowPaint = new SKPaint
+            {
+                IsAntialias = true,
+                Style = SKPaintStyle.Fill,
+                Color = ToSkColor(shape.Shadow.Color),
+                ImageFilter = shape.Shadow.Blur > 0
+                    ? SKImageFilter.CreateBlur((float)shape.Shadow.Blur, (float)shape.Shadow.Blur)
+                    : null,
+            };
+            canvas.Save();
+            canvas.Translate((float)shape.Shadow.OffsetX, (float)shape.Shadow.OffsetY);
+            canvas.DrawPath(path, shadowPaint);
+            canvas.Restore();
+        }
+
+        if (shape.Fill.IsVisible)
+        {
+            using var fillPaint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill, Color = ToSkColor(shape.Fill.Color) };
+            canvas.DrawPath(path, fillPaint);
+        }
+
+        if (shape.Line.IsVisible)
+        {
+            using var strokePaint = BuildStrokePaint(shape.Line);
+            canvas.DrawPath(path, strokePaint);
+        }
+    }
+
+    private static void RenderLine(SKCanvas canvas, LineFrame line)
+    {
+        using var paint = BuildStrokePaint(line.Line);
+        canvas.DrawLine((float)line.StartX, (float)line.StartY, (float)line.EndX, (float)line.EndY, paint);
+    }
+
+    /// <summary>Phase 1 placeholder: draws the frame outline and an image icon. Real decoding comes with the import pipeline.</summary>
+    private static void RenderPicturePlaceholder(SKCanvas canvas, Publication publication, PictureFrame picture)
+    {
+        var rect = FrameRect(picture);
+
+        if (publication.Media.TryGetValue(picture.MediaId, out var media) && media.Bytes.Length > 0)
+        {
+            using var data = SKData.CreateCopy(media.Bytes);
+            using var bitmap = SKBitmap.Decode(data);
+            if (bitmap is not null)
+            {
+                canvas.Save();
+                canvas.ClipRect(rect);
+                canvas.DrawBitmap(bitmap, rect);
+                canvas.Restore();
+                return;
+            }
+        }
+
+        using var placeholderPaint = new SKPaint { Style = SKPaintStyle.Stroke, Color = SKColors.Gray, StrokeWidth = 1 };
+        canvas.DrawRect(rect, placeholderPaint);
+        canvas.DrawLine(rect.Left, rect.Top, rect.Right, rect.Bottom, placeholderPaint);
+        canvas.DrawLine(rect.Right, rect.Top, rect.Left, rect.Bottom, placeholderPaint);
+    }
+
+    /// <summary>Phase 0 placeholder: draws plain, unshaped text. Real layout is Pagewright.Layout's job (DESIGN.md section 8).</summary>
+    private static void RenderTextPlaceholder(SKCanvas canvas, Publication publication, TextFrame frame)
+    {
+        var rect = FrameRect(frame);
+
+        if (frame.Fill.IsVisible)
+        {
+            using var fillPaint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Fill, Color = ToSkColor(frame.Fill.Color) };
+            canvas.DrawRect(rect, fillPaint);
+        }
+
+        if (!publication.Stories.TryGetValue(frame.StoryId, out var story))
+        {
+            return;
+        }
+
+        using var font = new SKFont(SKTypeface.FromFamilyName("Calibri") ?? SKTypeface.Default, 11);
+        using var textPaint = new SKPaint { IsAntialias = true, Color = SKColors.Black };
+
+        var x = (float)(frame.X + frame.MarginLeftPt);
+        var y = (float)(frame.Y + frame.MarginTopPt) + font.Size;
+        var bottom = (float)(frame.Y + frame.Height - frame.MarginBottomPt);
+
+        foreach (var paragraph in story.Paragraphs)
+        {
+            if (y > bottom)
+            {
+                break;
+            }
+
+            canvas.DrawText(paragraph.PlainText, x, y, font, textPaint);
+            y += font.Size * 1.2f;
+        }
+
+        if (frame.Line.IsVisible)
+        {
+            using var strokePaint = BuildStrokePaint(frame.Line);
+            canvas.DrawRect(rect, strokePaint);
+        }
+    }
+
+    private static void RenderTablePlaceholder(SKCanvas canvas, TableFrame table)
+    {
+        using var paint = new SKPaint { Style = SKPaintStyle.Stroke, Color = SKColors.DarkGray, StrokeWidth = 1 };
+        canvas.DrawRect(FrameRect(table), paint);
+    }
+
+    private static SKPaint BuildStrokePaint(Line line)
+    {
+        var paint = new SKPaint
+        {
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke,
+            Color = ToSkColor(line.Color),
+            StrokeWidth = (float)line.Weight,
+        };
+
+        if (line.DashPattern.Count > 0)
+        {
+            var intervals = line.DashPattern.Select(d => (float)d).ToArray();
+            if (intervals.Length % 2 != 0)
+            {
+                intervals = intervals.Concat(intervals).ToArray();
+            }
+
+            paint.PathEffect = SKPathEffect.CreateDash(intervals, 0);
+        }
+
+        return paint;
+    }
+
+    private static SKColor ToSkColor(DocColor c) => new(c.R, c.G, c.B, c.A);
+
+    private static SKPath RectPath(SKRect rect)
+    {
+        var path = new SKPath();
+        path.AddRect(rect);
+        return path;
+    }
+
+    private static SKPath EllipsePath(SKRect rect)
+    {
+        var path = new SKPath();
+        path.AddOval(rect);
+        return path;
+    }
+
+    private static SKPath RoundedRectPath(SKRect rect)
+    {
+        var path = new SKPath();
+        var radius = Math.Min(rect.Width, rect.Height) * 0.12f;
+        path.AddRoundRect(rect, radius, radius);
+        return path;
+    }
+
+    private static SKPath CustomPath(PathData data, double offsetX, double offsetY)
+    {
+        var path = new SKPath();
+        foreach (var segment in data.Segments)
+        {
+            switch (segment.Kind)
+            {
+                case PathSegmentKind.MoveTo:
+                    path.MoveTo((float)(offsetX + segment.X), (float)(offsetY + segment.Y));
+                    break;
+                case PathSegmentKind.LineTo:
+                    path.LineTo((float)(offsetX + segment.X), (float)(offsetY + segment.Y));
+                    break;
+                case PathSegmentKind.CubicTo:
+                    path.CubicTo(
+                        (float)(offsetX + segment.Control1X), (float)(offsetY + segment.Control1Y),
+                        (float)(offsetX + segment.Control2X), (float)(offsetY + segment.Control2Y),
+                        (float)(offsetX + segment.X), (float)(offsetY + segment.Y));
+                    break;
+                case PathSegmentKind.Close:
+                    path.Close();
+                    break;
+            }
+        }
+
+        return path;
+    }
+}

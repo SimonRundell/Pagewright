@@ -1,0 +1,21 @@
+## .NET / Visual Studio
+bin/
+obj/
+*.user
+.vs/
+
+## Native build
+native/mspub-bridge/build/
+native/mspub-bridge/out/
+
+## Corpus and test artifacts (user-supplied, not versioned)
+corpus/
+TestDocuments/
+tools/CorpusRunner/out/
+
+## Config (machine-specific, per DESIGN.md section 3 — never inside documents, never committed)
+*.config.json
+
+## Misc
+*.pdb
+*.log

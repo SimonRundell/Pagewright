@@ -1,0 +1,15 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Pagewright.App/Pagewright.App.csproj" />
+    <Project Path="src/Pagewright.Core/Pagewright.Core.csproj" />
+    <Project Path="src/Pagewright.Import.Pub/Pagewright.Import.Pub.csproj" />
+    <Project Path="src/Pagewright.Layout/Pagewright.Layout.csproj" />
+    <Project Path="src/Pagewright.Render/Pagewright.Render.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Pagewright.Tests/Pagewright.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/CorpusRunner/CorpusRunner.csproj" />
+  </Folder>
+</Solution>
